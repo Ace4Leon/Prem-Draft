@@ -654,6 +654,10 @@ function cancelSeatRequests(room,managerId){
   }
 }
 function bindSeatToSocket(room,m,socket,{rotateToken=false}={}){
+  // A valid reconnect token changes this socket from viewer to manager.
+  const watchingRoom=rooms.get(socket.data.spectatorRoom);
+  watchingRoom?.spectators?.delete(socket.id);socket.data.spectatorRoom=null;
+  if(watchingRoom&&watchingRoom!==room)emitState(watchingRoom);
   if(m.disconnectTimer){clearTimeout(m.disconnectTimer);m.disconnectTimer=null;}
   if(room.nominationFinalPickManagerId===m.id){clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;}
   if(m.socketId&&m.socketId!==socket.id){
@@ -921,6 +925,7 @@ function roomPublic(room,viewerId){
   return {
     viewerId,
     code: room.code,
+    spectatorCount:room.spectators?.size||0,
     hostId: room.hostId,
     phase: room.phase,
     mode: room.mode,
@@ -966,7 +971,69 @@ function publicSimulation(sim,engine){
     gameweeks:(sim.gameweeks||[]).map(g=>({...g,matches:(g.matches||[]).map(safeMatch)})),
     playoffs:(sim.playoffs||[]).map(safeMatch)};
 }
+// Spectators receive a separate allowlisted state. Never reuse roomPublic here:
+// it contains manager-specific bidding, team-building and auction information.
+function spectatorPublic(room){
+  const phase=room.phase;
+  const visibleTeams=['reveal','results','finished'].includes(phase);
+  const managers=[...room.managers.values()].map(m=>({
+    id:m.id,name:m.name,color:m.color||null,connected:!!m.connected,
+    ...(visibleTeams?{formation:m.finalFormation||m.formation||null,
+      squad:m.squad.map(publicPlayer),lineup:Array.isArray(m.lineup)?[...m.lineup]:[]}:{}),
+    ...(phase==='lobby'?{ready:!!m.ready}:{}),
+    ...(phase==='team_build'?{teamReady:!!m.teamReady}:{})
+  }));
+  let current=null;
+  if(phase==='draft'&&room.current){
+    const c=room.current;
+    if(room.mode==='priority')current={stage:c.priorityStage||'bidding',
+      round:c.priorityRound||null,players:(c.priorityBoard||[]).map(publicPlayer),
+      ...(c.priorityStage==='tiebreak'?{player:publicPlayer(c.priorityBoard?.find(p=>p.id===c.priorityTiePlayerId))}:{}),
+      timeLeft:c.timeLeft??null};
+    else current={stage:room.mode==='blind'?(c.blindStage||1):'auction',
+      player:publicPlayer(c.player),timeLeft:c.timeLeft??null};
+  }
+  const out={spectator:true,code:room.code,phase,mode:room.mode,
+    modeLabel:MODE_LABELS[room.mode]||room.mode,packLabel:PACKS[room.pack]||'Chaos Mode',
+    simulationEngine:room.simulationEngine||'classic',
+    participants:managers,watching:room.spectators?.size||0,
+    shownCount:room.shownCount||0,poolSize:room.initialPoolSize||0,
+    current,paused:!!room.paused};
+  if(phase==='results'&&room.simulation){
+    const sim=room.simulation;
+    const total=sim.gameweeks?.length||sim.matches?.length||0;
+    const shown=Math.max(0,Math.min(total,room.simulationRevealCount||0));
+    // A match is made public ONLY when its gameweek has been revealed.
+    // No unrevealed scores, final tables or champion are sent early.
+    const safeMatch=m=>({homeId:m.homeId,awayId:m.awayId,
+      homeName:m.homeName,awayName:m.awayName,
+      homeGoals:m.homeGoals,awayGoals:m.awayGoals,
+      gameweekNumber:m.gameweekNumber||null,matchNumber:m.matchNumber||null,
+      wentExtraTime:!!m.wentExtraTime,penalties:m.penalties||null});
+    const weeks=(sim.gameweeks||[]).slice(0,shown);
+    const publicMatches=sim.gameweeks?.length?weeks.flatMap(g=>g.matches||[]):(sim.matches||[]).slice(0,shown);
+    out.season={shown,total,kind:room.simulationKind||'official',
+      exhibitionNumber:room.exhibitionNumber||0,
+      matches:publicMatches.map(safeMatch),
+      ...(shown>=total&&total>0?{finished:true,championId:sim.championId,
+        table:(sim.table||[]).map(r=>({id:r.id,name:r.name,p:r.p,w:r.w,d:r.d,l:r.l,
+          gf:r.gf,ga:r.ga,gd:r.gd,pts:r.pts})),
+        playoffs:(sim.playoffs||[]).map(safeMatch)}:{})};
+  }
+  return out;
+}
 function emitState(room){
+  // Spectator payload is identical for every viewer; construct once per update.
+  if(room.spectators?.size){
+    for(const sid of room.spectators){
+      const watcher=io.sockets.sockets.get(sid);
+      if(!watcher||watcher.data.spectatorRoom!==room.code)room.spectators.delete(sid);
+    }
+    if(room.spectators.size){
+      const publicView=spectatorPublic(room);
+      for(const sid of room.spectators)io.sockets.sockets.get(sid)?.emit('spectatorState',publicView);
+    }
+  }
   for(const m of room.managers.values()){
     if(m.socketId) io.to(m.socketId).emit('state',roomPublic(room,m.id));
   }
@@ -1786,7 +1853,10 @@ function removeLobbyManager(room,managerId,{notify=true,message='You were remove
   room.managers.delete(managerId);
   if(room.mode==='nomination')room.nominationOrder=(room.nominationOrder||[]).filter(id=>id!==managerId);
   if(room.hostId===managerId)room.hostId=[...room.managers.keys()][0]||null;
-  if(room.managers.size===0){clearInterval(room.timer);rooms.delete(room.code);return true;}
+  if(room.managers.size===0){
+    for(const sid of room.spectators||[]){const watcher=io.sockets.sockets.get(sid);
+      if(watcher){watcher.data.spectatorRoom=null;watcher.emit('spectatorRoomClosed');}}
+    room.spectators?.clear();clearInterval(room.timer);rooms.delete(room.code);return true;}
   emitState(room);return true;
 }
 
@@ -1875,7 +1945,25 @@ io.on('connection', socket=>{
       cb?.({ok:true,competition,modeLabels:MODE_LABELS,packLabels:{...PACKS,chaos:'Chaos Mode'}});
     }catch(err){console.error('Historical draft load error:',err.message);cb?.({ok:false,error:'Could not load this saved draft.'});}
   });
+  socket.on('watchRoom', ({code}={},cb)=>{
+    if(socket.data.managerId||socket.data.room)return cb?.({ok:false,error:'You are already a manager in a room.'});
+    code=String(code||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);
+    const room=rooms.get(code);
+    if(!room)return cb?.({ok:false,error:'Room not found. Check the room code.'});
+    if(!room.spectators)room.spectators=new Set();
+    if(!room.spectators.has(socket.id)&&room.spectators.size>=80)return cb?.({ok:false,error:'This room already has the maximum number of spectators.'});
+    const old=rooms.get(socket.data.spectatorRoom);
+    if(old&&old!==room){old.spectators?.delete(socket.id);emitState(old);}
+    socket.data.spectatorRoom=room.code;room.spectators.add(socket.id);
+    cb?.({ok:true,state:spectatorPublic(room)});emitState(room);
+  });
+  socket.on('stopWatching', (_,cb)=>{
+    const old=rooms.get(socket.data.spectatorRoom);
+    old?.spectators?.delete(socket.id);socket.data.spectatorRoom=null;
+    cb?.({ok:true});if(old)emitState(old);
+  });
   socket.on('createRoom', async ({name,profileCode},cb)=>{
+    if(socket.data.room||socket.data.managerId)return cb?.({ok:false,error:'Already participating in another room.'});
     const code=roomCode();
     let profile=null;try{profile=profileCode?await profileByCode(profileCode):null;}catch{}
     if(profileCode&&historyDbReady&&!profile)return cb?.({ok:false,error:'Your saved manager profile could not be found. Recover or create a profile and try again.'});
@@ -1886,14 +1974,17 @@ io.on('connection', socket=>{
       pool:[],initialPoolSize:0,auctionIndex:0,shownCount:0,current:null,timer:null,paused:false,
       teamAssessments:null,simulation:null,officialSimulation:null,simulationKind:'official',exhibitionNumber:0,simulationRevealCount:0,
       draftHistory:[],sessionHistory:{drafts:0,matches:[],titles:{}},historySaveStatus:null,historySaveMessage:null,officialCompetitionId:null,simulationStarting:false,saveToHistory:true,
-      priorityVisibility:'visible',
+      priorityVisibility:'visible',spectators:new Set(),
       nominationAvailableIds:new Set(),nominationOrder:[],nominationCursor:-1,nominationNominatorId:null,nominationTimeLeft:null,nominationFinalPickManagerId:null
     };
+    const former=rooms.get(socket.data.spectatorRoom);former?.spectators?.delete(socket.id);socket.data.spectatorRoom=null;
+    if(former)emitState(former);
     rooms.set(code,room);socket.join(code);socket.data.room=code;socket.data.managerId=managerId;
     cb?.({ok:true,code,managerId,reconnectToken,state:roomPublic(room,managerId)});emitState(room);
   });
 
   socket.on('joinRoom', async ({code,name,profileCode},cb)=>{
+    if(socket.data.managerId||socket.data.room)return cb?.({ok:false,error:'Already participating in a room.'});
     code=String(code||'').toUpperCase();const room=rooms.get(code);
     if(!room||room.phase!=='lobby')return cb?.({ok:false,error:'Room not found or draft already started.'});
     let profile=null;try{profile=profileCode?await profileByCode(profileCode):null;}catch{}
@@ -1901,6 +1992,8 @@ io.on('connection', socket=>{
     if(profile&&[...room.managers.values()].some(m=>m.profileId===profile.profile_id))return cb?.({ok:false,error:'That permanent manager profile is already in this room.'});
     const managerId=newManagerId(), reconnectToken=newReconnectToken();
     const m={id:managerId,profileId:profile?.profile_id||null,profileDefaultName:profile?.default_name||null,name:cleanName(name||profile?.default_name),color:nextManagerColour(room),formation:null,ready:false,budget:STARTING_BUDGET,squad:[],finalFormation:null,lineup:[],teamReady:false,tactics:{style:'balanced',creator:null,scorer:null,anchor:null},reconnectToken,socketId:socket.id,connected:true,disconnectTimer:null};
+    const former=rooms.get(socket.data.spectatorRoom);former?.spectators?.delete(socket.id);socket.data.spectatorRoom=null;
+    if(former&&former!==room)emitState(former);
     room.managers.set(managerId,m);socket.join(code);socket.data.room=code;socket.data.managerId=managerId;
     cb?.({ok:true,managerId,reconnectToken,state:roomPublic(room,managerId)});emitState(room);
   });
@@ -1918,7 +2011,7 @@ io.on('connection', socket=>{
     code=String(code||'').trim().toUpperCase();
     const room=rooms.get(code);
     if(!room||room.phase==='lobby')return cb?.({ok:false,error:'No active draft found. Use Join for rooms still in the lobby.'});
-    if(socket.data.managerId)return cb?.({ok:false,error:'Leave your existing session before recovering another seat.'});
+    if(socket.data.managerId||socket.data.spectatorRoom)return cb?.({ok:false,error:'Leave your existing session before recovering another seat.'});
     // Per-socket throttle avoids using this route for recovery-code enumeration.
     const now=Date.now(), throttle=socket.data.seatRecoveryThrottle||{attempts:0,until:now+60000};
     if(now>throttle.until){throttle.attempts=0;throttle.until=now+60000;}
@@ -1956,7 +2049,7 @@ io.on('connection', socket=>{
     }
     if(!approve){requester.emit('draftSeatRecoveryDenied',{message:'Seat recovery was declined by the approver.'});
       emitState(room);return cb?.({ok:true});}
-    if(requester.data.room||requester.data.managerId){emitState(room);return cb?.({ok:false,error:'Requesting device already has a room session.'});}
+    if(requester.data.room||requester.data.managerId||requester.data.spectatorRoom){emitState(room);return cb?.({ok:false,error:'Requesting device already has a room session.'});}
     bindSeatToSocket(room,target,requester,{rotateToken:true});
     requester.emit('draftSeatRecovered',{managerId:target.id,reconnectToken:target.reconnectToken,state:roomPublic(room,target.id)});
     cb?.({ok:true});emitState(room);
@@ -2328,6 +2421,8 @@ io.on('connection', socket=>{
   });
 
   socket.on('disconnect',()=>{
+    const watched=rooms.get(socket.data.spectatorRoom);
+    if(watched){watched.spectators?.delete(socket.id);emitState(watched);}
     for(const room of rooms.values()){
       let changed=false;for(const [id,req] of room.recoveryRequests||[]){
         if(req.requesterSocketId===socket.id){room.recoveryRequests.delete(id);changed=true;}
