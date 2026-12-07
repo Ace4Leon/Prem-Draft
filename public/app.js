@@ -3,6 +3,8 @@ const app=document.querySelector('#app');
 const toast=document.querySelector('#toast');
 let state=null;
 let meId=null;
+let watching=null; // Read-only room state, never a manager session.
+const SPECTATOR_KEY='premDraftSpectatorRoom';
 let tab='draft';
 let selectedLineupSlot=null;
 let resultsTab='season';
@@ -112,6 +114,8 @@ function saveSession(room,reconnectToken,managerId){
 function clearSavedSession(){try{localStorage.removeItem(SESSION_KEY)}catch{}}
 function resumeSavedRoom(manual=false){
   if(!socket.connected||resumeInFlight)return;
+  // A person who chose Watch Live should not accidentally take a saved manager seat.
+  if(!manual&&readSpectatorRoom()===cleanRoomCodeInput(q('room')))return;
   const saved=readSavedSession();if(!saved?.room||!saved?.reconnectToken)return;
   const requested=q('room');
   // v8: simply opening the homepage must never drag someone back into an old room.
@@ -185,7 +189,7 @@ function setVisualTheme(next){
   applyVisualTheme();
   // Only Home and Lobby use distinct Immersive markup. Preserve the v16.2
   // in-session state, room identity and Classic views in all other phases.
-  if(!viewingRecords && (!state || state.phase==='lobby')){
+  if(!viewingRecords && (watching || !state || state.phase==='lobby')){
     render();
     return;
   }
@@ -389,8 +393,9 @@ function phase12Home(){
   $('hideCode').onclick=()=>{$('managerCode').hidden=true;$('profileSecondary').textContent='Show recovery code';};
   $('topProfile').onclick=()=>{$('topProfile').setAttribute('aria-expanded','true');document.querySelector('.phased-ui .profile-card')?.scrollIntoView({behavior:'smooth',block:'center'});};
   $('recordsTile').onclick=openRecords;
-  $('recordsTile').insertAdjacentHTML('beforebegin','<button type="button" class="side-button draft-recovery-link" id="recoverDraftSeat">Recover active draft seat</button>');
+  $('recordsTile').insertAdjacentHTML('beforebegin','<div class="spectator-home-actions"><button type="button" class="side-button" id="watchLiveRoom">👁 Watch live</button><button type="button" class="side-button draft-recovery-link" id="recoverDraftSeat">Recover active draft seat</button></div>');
   $('recoverDraftSeat').onclick=recoverDraftSeatFlow;
+  $('watchLiveRoom').onclick=watchRoomPrompt;
   const resume=$('resumeButton');if(resume)resume.onclick=()=>resumeSavedRoom(true);
   function closeDialog(){ $('phase12Overlay').hidden=true; }
   function openDialog(kind){
@@ -509,13 +514,14 @@ function home(){
   const profileCard=profile?.recoveryCode
     ? `<div class="profile-strip"><div><div class="muted small">PERMANENT MANAGER</div><b>${esc(profile.defaultName)}</b><div class="muted small">Recovery code: <strong>${esc(profile.recoveryCode)}</strong></div></div><div class="profile-actions"><button class="secondary small-button" id="editProfile">Edit default</button><button class="secondary small-button" id="recoverProfile">Switch / recover</button></div></div>`
     : `<div class="profile-strip"><div><b>Permanent records</b><div class="muted small">Your first room will create a short recovery code so your all-time stats follow you across rooms and days.</div></div><button class="secondary small-button" id="recoverProfile">I have a code</button></div>`;
-  shell(`<div class="card"><h1>Football Auction Draft</h1><p class="muted">Build your XI with a £100m budget.</p>${profileCard}${recordsConnectionHtml()}<div class="spacer14"></div><label>Name for this room</label><input id="name" maxlength="20" value="${esc(profile?.defaultName||'')}" placeholder="Your name"><p class="muted small">Changing this only changes how you appear in this room; it does not create a new all-time identity.</p><div class="spacer10"></div>${code?`<div class="row mobile-stack"><input id="code" value="${esc(code)}"><button class="primary" id="join">Join room</button></div>`:`<button class="primary big" id="create">Create game</button><div class="spacer10"></div><div class="row mobile-stack"><input id="code" placeholder="Room code"><button class="secondary" id="join">Join</button></div>`}<div class="spacer14"></div>${resumeCard}<button class="secondary big" id="recoverDraftSeat">Recover active draft seat</button><div class="spacer10"></div><button class="secondary big" id="records">🏆 All-Time Records</button></div>`);
+  shell(`<div class="card"><h1>Football Auction Draft</h1><p class="muted">Build your XI with a £100m budget.</p>${profileCard}${recordsConnectionHtml()}<div class="spacer14"></div><label>Name for this room</label><input id="name" maxlength="20" value="${esc(profile?.defaultName||'')}" placeholder="Your name"><p class="muted small">Changing this only changes how you appear in this room; it does not create a new all-time identity.</p><div class="spacer10"></div>${code?`<div class="row mobile-stack"><input id="code" value="${esc(code)}"><button class="primary" id="join">Join room</button></div>`:`<button class="primary big" id="create">Create game</button><div class="spacer10"></div><div class="row mobile-stack"><input id="code" placeholder="Room code"><button class="secondary" id="join">Join</button></div>`}<div class="spacer14"></div>${resumeCard}<button class="secondary big" id="watchLiveRoom">👁 Watch a live room</button><div class="spacer10"></div><button class="secondary big" id="recoverDraftSeat">Recover active draft seat</button><div class="spacer10"></div><button class="secondary big" id="records">🏆 All-Time Records</button></div>`);
   refreshRecordsStatus();
   const recover=document.querySelector('#recoverProfile');if(recover)recover.onclick=()=>recoverProfileFlow();
   const edit=document.querySelector('#editProfile');if(edit)edit.onclick=editDefaultProfileName;
   document.querySelector('#records').onclick=openRecords;
   const resumeButton=document.querySelector('#resumePreviousRoom');if(resumeButton)resumeButton.onclick=()=>resumeSavedRoom(true);
   document.querySelector('#recoverDraftSeat').onclick=recoverDraftSeatFlow;
+  document.querySelector('#watchLiveRoom').onclick=watchRoomPrompt;
   const launch=(kind)=>{
     const name=document.querySelector('#name').value;
     ensurePermanentProfile(name||'Manager',profileNow=>{
@@ -624,7 +630,7 @@ function openRecords(){
 }
 function closeRecords(){
   viewingRecords=false;recordsSummaryData=null;recordsGroupData=null;recordsAllData=null;recordsAdminMode=false;recordsAdminData=null;recordsAdminProfilesData=null;historicalCompetition=null;
-  if(state)render();else home();
+  if(state||watching)render();else home();
 }
 function loadRivalryGroup(){
   if(!selectedRivalryKey){recordsGroupData=null;return recordsScreen();}
@@ -1546,8 +1552,82 @@ function patchOpenAuctionLive(){
   updateCustomBidValidity();
 }
 
+
+// ---- Read-only Spectator Mode: completely separate from manager sockets ----
+function readSpectatorRoom(){
+  try{return cleanRoomCodeInput(localStorage.getItem(SPECTATOR_KEY)||'')}catch{return ''}
+}
+function saveSpectatorRoom(code){try{localStorage.setItem(SPECTATOR_KEY,code)}catch{}}
+function clearSpectatorRoom(){try{localStorage.removeItem(SPECTATOR_KEY)}catch{}}
+function watchRoomPrompt(){
+  const code=prompt('Room code to watch:',cleanRoomCodeInput(q('room')||''));
+  if(code===null)return;
+  watchRoomCode(code);
+}
+function watchRoomCode(code,quiet=false){
+  code=cleanRoomCodeInput(code);
+  if(code.length!==6){if(!quiet)showToast('Please enter a six-character room code.');return;}
+  if(!socket.connected){if(!quiet)showToast('Not connected. Please try again.');return;}
+  socket.emit('watchRoom',{code},r=>{
+    if(!r?.ok){if(!quiet)showToast(r?.error||'Unable to watch that room.');return;}
+    saveSpectatorRoom(code);
+    watching=r.state;state=null;meId=null;viewingRecords=false;
+    history.replaceState({},'',`?room=${code}`);render();
+  });
+}
+function attemptWatchResume(){
+  const code=readSpectatorRoom();
+  if(!code||cleanRoomCodeInput(q('room'))!==code)return;
+  watchRoomCode(code,true);
+}
+function stopWatching(){
+  socket.emit('stopWatching',{},()=>{});
+  watching=null;clearSpectatorRoom();state=null;meId=null;viewingRecords=false;
+  history.replaceState({},'',location.pathname);home();
+}
+function joinNextDraft(){
+  const code=watching?.code;
+  if(!code||watching.phase!=='lobby')return;
+  const profile=savedProfile();
+  const name=profile?.defaultName||prompt('Manager name for the next draft:','');
+  if(!name)return;
+  ensurePermanentProfile(name,profileNow=>{
+    socket.emit('joinRoom',{code,name,profileCode:profileNow?.recoveryCode||null},r=>{
+      if(!r?.ok)return showToast(r?.error||'Could not join the next draft.');
+      clearSpectatorRoom();watching=null;meId=r.managerId||r.state?.viewerId;
+      saveSession(code,r.reconnectToken,meId);state=r.state;render();showRecoveryOnboardingIfNeeded();
+    });
+  });
+}
+function spectatorScreen(){
+  const s=watching;if(!s)return home();
+  const phaseTitles={lobby:'Waiting for the next draft',draft:'Auction in progress',team_build:'Managers are building their XIs',reveal:'Teams revealed',results:'Season simulation',finished:'Draft finished'};
+  const participants=(s.participants||[]).map(m=>`<div class="spectator-person"><div class="spectator-person-name">${managerNameHtml(m)}</div><span class="muted small">${m.connected===false?'Offline':s.phase==='team_build'?(m.teamReady?'Team set':'Building'):s.phase==='lobby'?(m.ready?'Ready':'Not ready'):''}</span></div>`).join('');
+  let detail='';
+  if(s.phase==='draft'){
+    const c=s.current;
+    const names=c?.players?.length?c.players.map(p=>`<span class="spectator-player-pill">${esc(p.name)}</span>`).join(''):'';
+    detail=`<div class="card spectator-auction"><div class="muted small">PUBLIC AUCTION FEED</div>${c?.player?`<div class="player">${esc(c.player.name)}</div><div class="positions">${esc((c.player.positions||[]).join(' · '))}</div>`:names?`<div class="spectator-board">${names}</div>`:'<h2>Waiting for the next player…</h2>'}${s.paused?'<p class="muted">Auction paused by host</p>':''}<div class="spectator-progress">${Number(s.shownCount)||0} shown${s.poolSize?` · ${s.poolSize} in pool`:''}</div><p class="muted small">Bids and managers’ actions are private in spectator view.</p></div>`;
+  }else if(s.phase==='team_build'){
+    detail=`<div class="card"><h2>Team building</h2><p class="muted">Waiting for managers to finish their formations and tactics. Private choices are hidden.</p><p>${s.participants.filter(m=>m.teamReady).length} of ${s.participants.length} teams set</p></div>`;
+  }else if(['reveal','finished'].includes(s.phase)){
+    detail=`<div class="card"><h2>Teams</h2>${(s.participants||[]).map(m=>`<div class="spectator-team"><b>${esc(m.name)}</b><span class="muted">${esc(m.formation||'XI')}</span><p class="muted small">${(m.squad||[]).map(p=>esc(p.name)).join(' · ')}</p></div>`).join('')}</div>`;
+  }else if(s.phase==='results'){
+    const season=s.season||{shown:0,total:0,matches:[]};
+    const rows=(season.matches||[]).slice(-24).map(m=>`<div class="spectator-score"><span>${esc(m.homeName||'Home')}</span><b>${m.homeGoals}–${m.awayGoals}</b><span>${esc(m.awayName||'Away')}</span></div>`).join('');
+    const winner=season.finished?(s.participants||[]).find(m=>m.id===season.championId):null;
+    const table=season.finished?`<div class="card"><h2>Final standings</h2><div class="table-wrap"><table class="standings"><thead><tr><th>Manager</th><th>P</th><th>Pts</th><th>GD</th></tr></thead><tbody>${(season.table||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${m.p??0}</td><td>${m.pts??0}</td><td>${m.gd??0}</td></tr>`).join('')}</tbody></table></div></div>`:'';
+    detail=`${winner?`<div class="card champion"><div class="muted">${season.kind==='exhibition'?'EXHIBITION WINNER':'SEASON CHAMPION'}</div><h1>🏆 ${esc(winner.name)}</h1></div>`:''}<div class="card"><h2>Revealed results</h2><p class="muted">${season.shown||0} of ${season.total||0} gameweeks revealed${season.kind==='exhibition'?' · Exhibition (not saved to Records)':''}</p>${rows||'<p class="muted">Waiting for host to reveal gameweeks…</p>'}</div>${table}`;
+  }else detail='<div class="card"><p class="muted">You can watch this room while the managers prepare their next draft.</p></div>';
+  shell(`<div class="card spectator-head"><div class="budget"><div><div class="muted small">SPECTATOR · ROOM ${esc(s.code)}</div><h1>${esc(phaseTitles[s.phase]||'Watching live')}</h1></div><button class="secondary small-button" id="spectatorLeave">Leave</button></div><p class="muted small">${esc(s.modeLabel)} · ${esc(s.packLabel)} · ${s.simulationEngine==='match_beta'?'Project MATCH':'Classic'} · ${s.participants.length} managers · ${s.watching||0} watching</p>${s.phase==='lobby'?'<button class="primary big" id="joinNextDraft">Join next draft</button><p class="muted small">You will become a manager only after joining and marking ready.</p>':'<p class="muted small">Read-only access. Your presence never affects the draft or Records.</p>'}</div>${detail}<div class="card"><h2>Managers</h2>${participants}</div><button class="secondary big" id="spectatorRecords">All-Time Records</button>`);
+  document.querySelector('#spectatorLeave').onclick=stopWatching;
+  const next=document.querySelector('#joinNextDraft');if(next)next.onclick=joinNextDraft;
+  document.querySelector('#spectatorRecords').onclick=openRecords;
+}
+
 function render(){
   if(viewingRecords)return recordsScreen();
+  if(watching)return spectatorScreen();
   if(!state)return home();
   if(state.phase==='lobby')lobby();
   else if(state.phase==='draft')draft();
@@ -1558,6 +1638,7 @@ function render(){
 }
 
 socket.on('state',s=>{
+  if(watching)return;
   const previous=state;
   const phaseChanged=previous?.phase!==s.phase;
   const endgameJustBegan=s.mode==='blind'&&s.phase==='draft'&&!!s.current?.blindEndgame&&!blindEndgameAnnounced;
@@ -1600,7 +1681,7 @@ socket.on('nominationTick',({timeLeft})=>{
 });
 socket.on('draftSeatRecovered',({managerId,reconnectToken,state:restored})=>{
   if(!restored?.code||!reconnectToken)return;
-  meId=managerId;state=restored;saveSession(restored.code,reconnectToken,managerId);
+  watching=null;clearSpectatorRoom();meId=managerId;state=restored;saveSession(restored.code,reconnectToken,managerId);
   history.replaceState({},'',`?room=${restored.code}`);viewingRecords=false;render();
   if(pendingRecoveryCode){
     socket.emit('profileRecover',{code:pendingRecoveryCode},result=>{if(result?.ok)saveProfile(result.profile)});
@@ -1618,6 +1699,15 @@ socket.on('auctionNotice',({message})=>{if(message)showToast(message)});
 socket.on('removedFromLobby',({message})=>{
   clearSavedSession();state=null;meId=null;firstSessionRecoveryCode=null;history.replaceState({},'',location.pathname);home();showToast(message||'You were removed from the lobby.');
 });
-socket.on('connect',()=>{attemptResume();refreshRecordsStatus();});
+socket.on('spectatorState',s=>{
+  if(!s?.spectator)return;
+  watching=s;state=null;meId=null;
+  if(!viewingRecords)render();
+});
+socket.on('spectatorRoomClosed',()=>{
+  watching=null;clearSpectatorRoom();state=null;meId=null;
+  history.replaceState({},'',location.pathname);home();showToast('That room has closed.');
+});
+socket.on('connect',()=>{attemptResume();attemptWatchResume();refreshRecordsStatus();});
 applyVisualTheme();
 home();
