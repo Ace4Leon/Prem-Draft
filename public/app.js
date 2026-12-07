@@ -136,6 +136,39 @@ function resumeSavedRoom(manual=false){
 }
 function attemptResume(){resumeSavedRoom(false)}
 
+let pendingRecoveryCode=null;
+function recoverDraftSeatFlow(){
+  if(!socket.connected)return showToast('Please reconnect to Prem Draft first.');
+  const enteredRoom=prompt('Room code for your already-started draft:',cleanRoomCodeInput(q('room')||readSavedSession()?.room||''));
+  if(enteredRoom===null)return;
+  const code=cleanRoomCodeInput(enteredRoom);
+  if(!code)return showToast('Enter the six-character room code.');
+  const profileCode=prompt('Enter the permanent manager recovery code for your existing draft seat:',savedProfile()?.recoveryCode||'');
+  if(profileCode===null)return;
+  if(!profileCode.trim())return showToast('Enter your permanent manager recovery code.');
+  socket.emit('requestDraftSeatRecovery',{code,profileCode:profileCode.trim()},res=>{
+    if(!res?.ok)return showToast(res?.error||'Seat recovery request failed.');
+    pendingRecoveryCode=profileCode.trim();
+    showToast(res.message||'Recovery requested. Ask the host to approve it.');
+  });
+}
+function refreshSeatRecoveryApprovals(){
+  const existing=document.querySelector('#seatRecoveryApprovals');if(existing)existing.remove();
+  if(viewingRecords||!state||!Array.isArray(state.recoveryRequests)||!state.recoveryRequests.length)return;
+  const bar=document.querySelector('.topbar');if(!bar)return;
+  const panel=document.createElement('section');panel.id='seatRecoveryApprovals';panel.className='card seat-recovery-approvals';
+  panel.innerHTML=`<h2>Draft seat recovery</h2><p class="muted small">Approve only if you recognise the returning manager. Approval gives this device control of their existing squad.</p>${state.recoveryRequests.map(req=>`<div class="seat-recovery-row"><span>${esc(req.managerName)} wants to reconnect</span><div><button type="button" class="primary seat-recovery-approve" data-request="${esc(req.requestId)}">Approve</button><button type="button" class="secondary seat-recovery-deny" data-request="${esc(req.requestId)}">Decline</button></div></div>`).join('')}`;
+  bar.insertAdjacentElement('afterend',panel);
+  panel.querySelectorAll('[data-request]').forEach(button=>button.onclick=()=>{
+    const approved=button.classList.contains('seat-recovery-approve');
+    const name=button.closest('.seat-recovery-row')?.querySelector('span')?.textContent||'this manager';
+    if(approved&&!confirm(`Approve recovery for ${name}? Only do this if you recognise the person asking.`))return;
+    socket.emit('decideDraftSeatRecovery',{requestId:button.dataset.request,approve:approved},result=>{
+      if(!result?.ok)showToast(result?.error||'Could not complete draft seat recovery.');
+    });
+  });
+}
+
 const VISUAL_THEME_KEY='premDraftVisualTheme';
 let visualTheme='classic';
 try{
@@ -253,7 +286,7 @@ function shell(content){
   const commissioner=(state?.hostId===meId&&['draft','team_build'].includes(state?.phase))?'<button class="theme-toggle commissioner-button" id="commissionerBtn" aria-label="Commissioner controls">⚙</button>':'';
   const practice=(state&&state.phase!=='lobby'&&state.saveToHistory===false)?'<span class="practice-badge">PRACTICE</span>':'';
   app.innerHTML=`<div class="wrap"><div class="topbar"><div class="brand">⚽ Prem Draft ${practice}</div><div class="top-actions">${commissioner}<button class="theme-toggle" id="themeToggle" aria-label="Visual theme: ${visualTheme}. Tap to switch.">${themeButtonLabel()}</button></div></div>${content}${commissionerMarkup()}</div>`;
-  wireThemeToggle();wireCommissioner();
+  wireThemeToggle();wireCommissioner();refreshSeatRecoveryApprovals();
 }
 
 function assignedSlots(m){
@@ -356,6 +389,8 @@ function phase12Home(){
   $('hideCode').onclick=()=>{$('managerCode').hidden=true;$('profileSecondary').textContent='Show recovery code';};
   $('topProfile').onclick=()=>{$('topProfile').setAttribute('aria-expanded','true');document.querySelector('.phased-ui .profile-card')?.scrollIntoView({behavior:'smooth',block:'center'});};
   $('recordsTile').onclick=openRecords;
+  $('recordsTile').insertAdjacentHTML('beforebegin','<button type="button" class="side-button draft-recovery-link" id="recoverDraftSeat">Recover active draft seat</button>');
+  $('recoverDraftSeat').onclick=recoverDraftSeatFlow;
   const resume=$('resumeButton');if(resume)resume.onclick=()=>resumeSavedRoom(true);
   function closeDialog(){ $('phase12Overlay').hidden=true; }
   function openDialog(kind){
@@ -424,12 +459,11 @@ function phase12Lobby(){
     const modes=Object.entries(state.modeLabels||{}).filter(([k])=>k!=='hard');
     const modeOptions=(state.mode==='hard'?'<option value="hard" selected disabled>Hard Mode (Legacy)</option>':'')+modes.map(([k,label])=>`<option value="${esc(k)}" ${state.mode===k?'selected':''}>${esc(label)}</option>`).join('');
     const packOptions=Object.entries(state.packLabels||{}).map(([k,label])=>`<option value="${esc(k)}" ${state.pack===k?'selected':''}>${esc(label)} (${state.packCounts?.[k]||0} players)</option>`).join('');
-    $('setupContent').innerHTML=`<div class="setting-rows"><div class="setting-line"><label for="mode">Game mode</label><div class="select-holder"><select class="control-select" id="mode">${modeOptions}</select></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p></div><div class="setting-line"><label for="simulationEngine">Simulation engine</label><div class="select-holder"><select class="control-select" id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH</option></select></div><p class="setting-help">${state.simulationEngine==='match_beta'?'Competitive player-driven chances with tactics and roles.':'Original match simulation.'}</p></div><div class="setting-line"><label for="pack">Player pack</label><div class="select-holder"><select class="control-select" id="pack">${packOptions}</select></div></div>${priorityHtml}<div class="setting-divider"></div><label class="official-row"><input id="saveToHistory" type="checkbox" ${officialChecked?'checked':''}><div><b>Save to All-Time Records</b><span>${officialChecked?'Official game · counts towards permanent records.':'Practice / unranked · no changes to permanent leaderboards.'}</span></div></label><details class="legacy-mode-box"><summary>Legacy mode options</summary><button type="button" class="small-cta" id="legacyHard">Use Hard Mode (Legacy)</button></details></div>`;
+    $('setupContent').innerHTML=`<div class="setting-rows"><div class="setting-line"><label for="mode">Game mode</label><div class="select-holder"><select class="control-select" id="mode">${modeOptions}</select></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p></div><div class="setting-line"><label for="simulationEngine">Simulation engine</label><div class="select-holder"><select class="control-select" id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH</option></select></div><p class="setting-help">${state.simulationEngine==='match_beta'?'Competitive player-driven chances with tactics and roles.':'Original match simulation.'}</p></div><div class="setting-line"><label for="pack">Player pack</label><div class="select-holder"><select class="control-select" id="pack">${packOptions}</select></div></div>${priorityHtml}<div class="setting-divider"></div><label class="official-row"><input id="saveToHistory" type="checkbox" ${officialChecked?'checked':''}><div><b>Save to All-Time Records</b><span>${officialChecked?'Official game · counts towards permanent records.':'Practice / unranked · no changes to permanent leaderboards.'}</span></div></label></div>`;
     $('mode').onchange=e=>socket.emit('setMode',{mode:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     $('pack').onchange=e=>socket.emit('setPack',{pack:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     $('simulationEngine').onchange=e=>socket.emit('setSimulationEngine',{engine:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     $('saveToHistory').onchange=e=>socket.emit('setSaveToHistory',{save:e.target.checked},r=>{if(r&&!r.ok)showToast(r.error)});
-    $('legacyHard').onclick=()=>socket.emit('setMode',{mode:'hard'});
     document.querySelectorAll('.phased-ui .priority-visibility').forEach(b=>b.onclick=()=>socket.emit('setPriorityVisibility',{visibility:b.dataset.visibility},r=>{if(r&&!r.ok)showToast(r.error)}));
   }else{
     $('setupContent').innerHTML=`<div class="summary-row"><span class="summary-label">Game mode</span><span class="summary-value">${esc(modeLabel)}</span></div><div class="summary-row"><span class="summary-label">Simulation</span><span class="summary-value">${state.simulationEngine==='match_beta'?'Project MATCH':'Classic'}</span></div><div class="summary-row"><span class="summary-label">Player pack</span><span class="summary-value">${esc(packLabel)}</span></div>${state.mode==='priority'?`<div class="summary-row"><span class="summary-label">Visibility</span><span class="summary-value">${selectedVisibility==='hidden'?'Hidden':'Visible'}</span></div>`:''}<div class="summary-row"><span class="summary-label">Records</span><span class="summary-value">${officialChecked?'Official game':'Practice / unranked'}</span></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p>`;
@@ -475,12 +509,13 @@ function home(){
   const profileCard=profile?.recoveryCode
     ? `<div class="profile-strip"><div><div class="muted small">PERMANENT MANAGER</div><b>${esc(profile.defaultName)}</b><div class="muted small">Recovery code: <strong>${esc(profile.recoveryCode)}</strong></div></div><div class="profile-actions"><button class="secondary small-button" id="editProfile">Edit default</button><button class="secondary small-button" id="recoverProfile">Switch / recover</button></div></div>`
     : `<div class="profile-strip"><div><b>Permanent records</b><div class="muted small">Your first room will create a short recovery code so your all-time stats follow you across rooms and days.</div></div><button class="secondary small-button" id="recoverProfile">I have a code</button></div>`;
-  shell(`<div class="card"><h1>Football Auction Draft</h1><p class="muted">Build your XI with a £100m budget.</p>${profileCard}${recordsConnectionHtml()}<div class="spacer14"></div><label>Name for this room</label><input id="name" maxlength="20" value="${esc(profile?.defaultName||'')}" placeholder="Your name"><p class="muted small">Changing this only changes how you appear in this room; it does not create a new all-time identity.</p><div class="spacer10"></div>${code?`<div class="row mobile-stack"><input id="code" value="${esc(code)}"><button class="primary" id="join">Join room</button></div>`:`<button class="primary big" id="create">Create game</button><div class="spacer10"></div><div class="row mobile-stack"><input id="code" placeholder="Room code"><button class="secondary" id="join">Join</button></div>`}<div class="spacer14"></div>${resumeCard}<button class="secondary big" id="records">🏆 All-Time Records</button></div>`);
+  shell(`<div class="card"><h1>Football Auction Draft</h1><p class="muted">Build your XI with a £100m budget.</p>${profileCard}${recordsConnectionHtml()}<div class="spacer14"></div><label>Name for this room</label><input id="name" maxlength="20" value="${esc(profile?.defaultName||'')}" placeholder="Your name"><p class="muted small">Changing this only changes how you appear in this room; it does not create a new all-time identity.</p><div class="spacer10"></div>${code?`<div class="row mobile-stack"><input id="code" value="${esc(code)}"><button class="primary" id="join">Join room</button></div>`:`<button class="primary big" id="create">Create game</button><div class="spacer10"></div><div class="row mobile-stack"><input id="code" placeholder="Room code"><button class="secondary" id="join">Join</button></div>`}<div class="spacer14"></div>${resumeCard}<button class="secondary big" id="recoverDraftSeat">Recover active draft seat</button><div class="spacer10"></div><button class="secondary big" id="records">🏆 All-Time Records</button></div>`);
   refreshRecordsStatus();
   const recover=document.querySelector('#recoverProfile');if(recover)recover.onclick=()=>recoverProfileFlow();
   const edit=document.querySelector('#editProfile');if(edit)edit.onclick=editDefaultProfileName;
   document.querySelector('#records').onclick=openRecords;
   const resumeButton=document.querySelector('#resumePreviousRoom');if(resumeButton)resumeButton.onclick=()=>resumeSavedRoom(true);
+  document.querySelector('#recoverDraftSeat').onclick=recoverDraftSeatFlow;
   const launch=(kind)=>{
     const name=document.querySelector('#name').value;
     ensurePermanentProfile(name||'Manager',profileNow=>{
@@ -890,7 +925,7 @@ function lobby(){
     priority:'Up to 14 boards of players, 3 optional skip rounds each. Bid on every player or skip; everyone builds an XI of 11. Bids resolve highest first.',
     hard:'Legacy mode. Choose your formation now; every signing must fit an open position and stays in its assigned slot.'
   };
-  const legacyControl=host?`<details class="legacy-mode-box"><summary>Legacy modes</summary><p class="muted small">Hard Mode is retired from the main mode list while we decide whether to redesign it.</p><button class="secondary big" id="legacyHard">Use Hard Mode (Legacy)</button></details>`:(state.mode==='hard'?'<div class="legacy-badge">Legacy mode</div>':'');
+  const legacyControl='';
   const prioritySettings=state.mode==='priority'?`<div class="card"><h2>Priority Bid visibility</h2><p class="muted small">The rules are identical; this only changes what managers can see during the draft.</p><div class="priority-visibility-row"><button class="${state.priorityVisibility==='visible'?'primary':'secondary'} grow priority-visibility" data-visibility="visible" ${host?'':'disabled'}>Visible</button><button class="${state.priorityVisibility==='hidden'?'primary':'secondary'} grow priority-visibility" data-visibility="hidden" ${host?'':'disabled'}>Hidden</button></div><p class="muted small">${state.priorityVisibility==='hidden'?'Hidden: opponent squads, budgets, winners and prices stay secret during bidding. Full auction history is revealed after the auction ends.':'Visible: opponent squads/budgets stay visible; each round reveals only winning allocations and prices, plus remaining positional supply.'}</p></div>`:'';
   const formationCard=state.mode==='hard'
     ? `<div class="card"><h2>Your formation</h2><select id="formation"><option value="">Choose formation</option>${HARD_FORMATIONS.map(f=>`<option ${m.formation===f?'selected':''}>${f}</option>`).join('')}</select><div class="spacer10"></div><button class="${m.ready?'secondary':'primary'} big" id="ready" ${!m.formation?'disabled':''}>${m.ready?'Not ready':'Ready'}</button></div>`
@@ -925,7 +960,6 @@ function lobby(){
     document.querySelector('#simulationEngine').onchange=e=>socket.emit('setSimulationEngine',{engine:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     document.querySelector('#pack').onchange=e=>socket.emit('setPack',{pack:e.target.value});
     const save=document.querySelector('#saveToHistory');if(save)save.onchange=e=>socket.emit('setSaveToHistory',{save:e.target.checked},r=>{if(r&&!r.ok)showToast(r.error)});
-    const legacy=document.querySelector('#legacyHard');if(legacy)legacy.onclick=()=>socket.emit('setMode',{mode:'hard'});
     document.querySelectorAll('.priority-visibility').forEach(b=>b.onclick=()=>socket.emit('setPriorityVisibility',{visibility:b.dataset.visibility},r=>{if(r&&!r.ok)showToast(r.error)}));
   }
   if(state.mode==='hard')document.querySelector('#formation').onchange=e=>socket.emit('setFormation',{formation:e.target.value});
@@ -1420,7 +1454,7 @@ function fullResults(){
   const betaNote=state.simulationEngine==='match_beta'?'<div class="card match-beta-banner"><b>Project MATCH · competitive</b><p class="muted small">Chance-based simulation. Official seasons count towards permanent Records when saving is enabled.</p></div>':'';
   const simNote=exhibition?`<div class="card exhibition-banner"><b>Exhibition re-simulation #${state.exhibitionNumber||1}</b><div>This result is just for fun and does not change titles, head-to-heads or session history.</div></div>`:'';
   const controls=host?`<div class="post-sim-controls"><button class="secondary big" id="resimulate">${exhibition?'Re-simulate again':'Re-simulate season'}</button>${exhibition?'<button class="secondary big" id="officialResult">View official result</button>':''}<button class="primary big" id="again">Play again</button></div>`:'<div class="card muted">Waiting for the host to choose what happens next.</div>';
-  shell(`${betaNote}${simNote}<div class="card champion"><div class="muted">${exhibition?'EXHIBITION WINNER':'SEASON CHAMPION'}</div><h1>🏆 ${esc(champion?.name||'Winner')}</h1><p class="muted">${esc(packName())} · ${esc(modeName())}</p></div>${!exhibition?permanentHistoryStatusHtml():''}${viewToggle}${body}${state.simulationEngine==='match_beta'?'<button class="secondary big" id="exportMatchBeta">🔒 Developer audit (admin code required)</button>':''}<button class="secondary big" id="viewRecords">View All-Time Records</button><div class="spacer10"></div>${controls}`);
+  shell(`${betaNote}${simNote}<div class="card champion"><div class="muted">${exhibition?'EXHIBITION WINNER':'SEASON CHAMPION'}</div><h1>🏆 ${esc(champion?.name||'Winner')}</h1><p class="muted">${esc(packName())} · ${esc(modeName())}</p></div>${!exhibition?permanentHistoryStatusHtml():''}${controls}${viewToggle}${body}${state.simulationEngine==='match_beta'?'<button class="secondary big" id="exportMatchBeta">🔒 Developer audit (admin code required)</button>':''}<button class="secondary big" id="viewRecords">View All-Time Records</button><div class="spacer10"></div>`);
   if(postSimView==='results'){wireResultTabs();wireStatSwitch();}
   document.querySelectorAll('[data-post-view]').forEach(b=>b.onclick=()=>{postSimView=b.dataset.postView;fullResults();});
   document.querySelectorAll('[data-team-review]').forEach(b=>b.onclick=()=>{reviewManagerId=b.dataset.teamReview;fullResults();});
@@ -1551,6 +1585,7 @@ socket.on('state',s=>{
     patchOpenAuctionLive();handled=true;
   }
   if(!handled)render();
+  refreshSeatRecoveryApprovals();
   if(endgameJustBegan){blindEndgameAnnounced=true;showToast('Endgame has begun · remaining players are compulsory');}
 });
 socket.on('tick',({timeLeft})=>{
@@ -1562,6 +1597,22 @@ socket.on('tick',({timeLeft})=>{
 });
 socket.on('nominationTick',({timeLeft})=>{
   if(state?.nomination){state.nomination.timeLeft=timeLeft;const t=document.querySelector('#nominationTimer');if(t){t.textContent=timeLeft;t.classList.toggle('warn',timeLeft<=5)}}
+});
+socket.on('draftSeatRecovered',({managerId,reconnectToken,state:restored})=>{
+  if(!restored?.code||!reconnectToken)return;
+  meId=managerId;state=restored;saveSession(restored.code,reconnectToken,managerId);
+  history.replaceState({},'',`?room=${restored.code}`);viewingRecords=false;render();
+  if(pendingRecoveryCode){
+    socket.emit('profileRecover',{code:pendingRecoveryCode},result=>{if(result?.ok)saveProfile(result.profile)});
+    pendingRecoveryCode=null;
+  }
+  showToast('Draft seat recovered — your existing squad and budget are intact.');
+});
+socket.on('draftSeatRecoveryDenied',({message})=>{pendingRecoveryCode=null;showToast(message||'Draft seat recovery was not approved.')});
+socket.on('sessionReplaced',({message})=>{
+  // If another device has recovered this seat, this socket must not keep a stale local session.
+  clearSavedSession();state=null;meId=null;viewingRecords=false;
+  history.replaceState({},'',location.pathname);home();showToast(message||'Your draft seat was opened on another device.');
 });
 socket.on('auctionNotice',({message})=>{if(message)showToast(message)});
 socket.on('removedFromLobby',({message})=>{
