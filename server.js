@@ -626,8 +626,59 @@ const rooms = new Map();
 function newManagerId(){ return `m_${crypto.randomBytes(8).toString('hex')}`; }
 function newReconnectToken(){ return crypto.randomBytes(24).toString('hex'); }
 function managerIdForSocket(socket){ return socket.data.managerId || null; }
-function managerForSocket(room,socket){ const id=managerIdForSocket(socket); return id ? room?.managers.get(id) : null; }
-function socketIsHost(room,socket){ return !!room && managerIdForSocket(socket)===room.hostId; }
+function managerForSocket(room,socket){
+  const id=managerIdForSocket(socket), m=id?room?.managers.get(id):null;
+  // A stale socket must never gain bidding/commissioner authority after a seat transfer.
+  return m?.connected&&m.socketId===socket.id&&socket.data.room===room.code?m:null;
+}
+function socketIsHost(room,socket){ return !!room&&managerForSocket(room,socket)?.id===room.hostId; }
+const ACTIVE_MODES=new Set(['freeform','nomination','blind','priority']);
+const RECOVERY_REQUEST_MS=5*60*1000;
+function activeRecoveryRequests(room,approverId){
+  if(!room.recoveryRequests)return [];
+  const now=Date.now();
+  for(const [id,req] of room.recoveryRequests){
+    if(req.createdAt+RECOVERY_REQUEST_MS<now||!io.sockets.sockets.get(req.requesterSocketId))room.recoveryRequests.delete(id);
+  }
+  return [...room.recoveryRequests.entries()].filter(([,req])=>req.approverId===approverId)
+    .map(([requestId,req])=>({requestId,managerName:room.managers.get(req.managerId)?.name||'Manager',
+      approverRole:room.hostId===approverId?'host':'designated manager'}));
+}
+function cancelSeatRequests(room,managerId){
+  if(!room.recoveryRequests)return;
+  for(const [requestId,req] of room.recoveryRequests){
+    if(req.managerId===managerId){
+      io.to(req.requesterSocketId).emit('draftSeatRecoveryDenied',{message:'The seat is no longer available for recovery.'});
+      room.recoveryRequests.delete(requestId);
+    }
+  }
+}
+function bindSeatToSocket(room,m,socket,{rotateToken=false}={}){
+  if(m.disconnectTimer){clearTimeout(m.disconnectTimer);m.disconnectTimer=null;}
+  if(room.nominationFinalPickManagerId===m.id){clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;}
+  if(m.socketId&&m.socketId!==socket.id){
+    const old=io.sockets.sockets.get(m.socketId);
+    if(old){old.leave(room.code);old.data.room=null;old.data.managerId=null;
+      old.emit('sessionReplaced',{message:'This draft seat was recovered on another device.'});}
+  }
+  if(rotateToken)m.reconnectToken=newReconnectToken();
+  m.socketId=socket.id;m.connected=true;
+  socket.data.room=room.code;socket.data.managerId=m.id;socket.join(room.code);
+  cancelSeatRequests(room,m.id);
+}
+function scheduleLobbyDisconnect(room,m){
+  if(m.disconnectTimer)clearTimeout(m.disconnectTimer);
+  if(room.phase!=='lobby'||m.connected)return;
+  m.disconnectTimer=setTimeout(()=>{
+    const live=rooms.get(room.code), current=live?.managers.get(m.id);
+    if(live?.phase!=='lobby'||current!==m||current.connected)return;
+    removeLobbyManager(live,m.id,{notify:false});
+  },RECONNECT_GRACE_MS);
+}
+function cleanupOfflineLobbySeats(room){
+  for(const m of room.managers.values())if(!m.connected)scheduleLobbyDisconnect(room,m);
+}
+
 
 function roomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -878,6 +929,7 @@ function roomPublic(room,viewerId){
     tacticPreview:room.phase==='team_build'&&room.simulationEngine==='match_beta'?privateTacticalPreview(room,viewerId):null,
     tacticalReveals:ratingsVisible&&room.simulationEngine==='match_beta'&&room.matchProfiles?Object.fromEntries([...room.matchProfiles.entries()].map(([id,v])=>[id,{style:v.style,styleLabel:v.styleLabel,ratings:MATCH.tacticalSuitabilityLabels(v.assessment,v.selection),roles:Object.fromEntries(Object.entries(v.picks).map(([role,d])=>[role,{name:d.player.name}]))}])):null,
     modeLabels: MODE_LABELS,
+    recoveryRequests: activeRecoveryRequests(room,viewerId),
     priorityVisibility: room.priorityVisibility||'visible',
     pack: room.pack,
     packLabels: {...PACKS, chaos:'Chaos Mode'},
@@ -1353,6 +1405,7 @@ function enterReveal(room){
   emitState(room);
 }
 function enterPostDraft(room){
+  clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;
   clearInterval(room.timer); room.timer=null; room.current=null;
   if(isFreeformLike(room.mode)||room.simulationEngine==='match_beta'){
     room.phase='team_build';
@@ -1421,12 +1474,33 @@ function startSequentialNext(room){
   emitState(room);startOpenAuctionTimer(room);
 }
 function nominationIncomplete(room){return [...room.managers.values()].filter(m=>m.squad.length<11);}
+// Nomination's final £1m pick has no auction clock. If the last remaining
+// manager disconnects, assign one available player automatically after a short
+// delay, then repeat until their squad is complete. The reserved seat remains.
+function scheduleOfflineNominationFinalPick(room){
+  clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;
+  if(room.phase!=='draft'||room.mode!=='nomination'||!room.nominationFinalPickManagerId)return;
+  const m=room.managers.get(room.nominationFinalPickManagerId);
+  if(!m||m.connected||m.squad.length>=11)return;
+  room.offlineFinalPickTimer=setTimeout(()=>{
+    room.offlineFinalPickTimer=null;
+    const live=room.managers.get(m.id);
+    if(room.phase!=='draft'||room.paused||room.current||!live||live.connected||room.nominationFinalPickManagerId!==m.id)return;
+    const available=room.pool.filter(p=>room.nominationAvailableIds?.has(p.id));
+    if(!available.length||live.budget<MIN_BID){emitState(room);return;}
+    const player=available[0];room.nominationAvailableIds.delete(player.id);
+    live.budget-=MIN_BID;live.squad.push({...player,price:MIN_BID});
+    recordDraftHistory(room,{player},live.id,MIN_BID,true);
+    if(live.squad.length===11)enterPostDraft(room);
+    else {emitState(room);scheduleOfflineNominationFinalPick(room);}
+  },NOMINATION_TIMER*1000);
+}
 function startNominationTurn(room){
   clearInterval(room.timer);room.timer=null;room.current=null;room.nominationFinalPickManagerId=null;
   if(allComplete(room)) return enterPostDraft(room);
   const incomplete=nominationIncomplete(room);
   if(incomplete.length===1){
-    room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=incomplete[0].id;emitState(room);return;
+    room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=incomplete[0].id;emitState(room);scheduleOfflineNominationFinalPick(room);return;
   }
   const order=room.nominationOrder||[];
   if(!order.length){room.phase='finished';emitState(room);return;}
@@ -1808,7 +1882,7 @@ io.on('connection', socket=>{
     const managerId=newManagerId(), reconnectToken=newReconnectToken();
     const m={id:managerId,profileId:profile?.profile_id||null,profileDefaultName:profile?.default_name||null,name:cleanName(name||profile?.default_name),color:MANAGER_COLOURS[0],formation:null,ready:false,budget:STARTING_BUDGET,squad:[],finalFormation:null,lineup:[],teamReady:false,tactics:{style:'balanced',creator:null,scorer:null,anchor:null},reconnectToken,socketId:socket.id,connected:true,disconnectTimer:null};
     const room={
-      code,hostId:managerId,phase:'lobby',mode:DEFAULT_MODE,simulationEngine:'classic',pack:DEFAULT_PACK,managers:new Map([[managerId,m]]),
+      code,hostId:managerId,phase:'lobby',mode:DEFAULT_MODE,simulationEngine:'match_beta',pack:DEFAULT_PACK,managers:new Map([[managerId,m]]),
       pool:[],initialPoolSize:0,auctionIndex:0,shownCount:0,current:null,timer:null,paused:false,
       teamAssessments:null,simulation:null,officialSimulation:null,simulationKind:'official',exhibitionNumber:0,simulationRevealCount:0,
       draftHistory:[],sessionHistory:{drafts:0,matches:[],titles:{}},historySaveStatus:null,historySaveMessage:null,officialCompetitionId:null,simulationStarting:false,saveToHistory:true,
@@ -1836,14 +1910,56 @@ io.on('connection', socket=>{
     if(!room||!token)return cb?.({ok:false});
     const m=[...room.managers.values()].find(x=>x.reconnectToken===token);
     if(!m)return cb?.({ok:false});
-    if(m.disconnectTimer){clearTimeout(m.disconnectTimer);m.disconnectTimer=null;}
-    if(m.socketId&&m.socketId!==socket.id){
-      const oldSocket=io.sockets.sockets.get(m.socketId);
-      if(oldSocket){oldSocket.leave(code);oldSocket.data.room=null;oldSocket.data.managerId=null;}
-    }
-    m.socketId=socket.id;m.connected=true;
-    socket.data.room=code;socket.data.managerId=m.id;socket.join(code);
+    bindSeatToSocket(room,m,socket);
     cb?.({ok:true,managerId:m.id,state:roomPublic(room,m.id)});emitState(room);
+  });
+
+  socket.on('requestDraftSeatRecovery', async ({code,profileCode}={},cb)=>{
+    code=String(code||'').trim().toUpperCase();
+    const room=rooms.get(code);
+    if(!room||room.phase==='lobby')return cb?.({ok:false,error:'No active draft found. Use Join for rooms still in the lobby.'});
+    if(socket.data.managerId)return cb?.({ok:false,error:'Leave your existing session before recovering another seat.'});
+    // Per-socket throttle avoids using this route for recovery-code enumeration.
+    const now=Date.now(), throttle=socket.data.seatRecoveryThrottle||{attempts:0,until:now+60000};
+    if(now>throttle.until){throttle.attempts=0;throttle.until=now+60000;}
+    if(++throttle.attempts>5){socket.data.seatRecoveryThrottle=throttle;return cb?.({ok:false,error:'Too many attempts. Try again later.'});}
+    socket.data.seatRecoveryThrottle=throttle;
+    let profile=null;
+    try{profile=await profileByCode(profileCode);}catch{}
+    const target=profile&&[...room.managers.values()].find(m=>m.profileId===profile.profile_id);
+    // Identical generic failure prevents revealing room membership by testing codes.
+    if(!target||target.connected)return cb?.({ok:false,error:'No disconnected draft seat could be recovered with that profile.'});
+    const approver=target.id===room.hostId
+      ? [...room.managers.values()].find(m=>m.id!==target.id&&m.connected)
+      : room.managers.get(room.hostId);
+    if(!approver?.connected)return cb?.({ok:false,error:'An authorised approver is not connected. Resume on the original device or ask the host to reconnect first.'});
+    if(!room.recoveryRequests)room.recoveryRequests=new Map();
+    // One active request per seat; cap room-wide pending requests.
+    activeRecoveryRequests(room,approver.id);
+    for(const req of room.recoveryRequests.values())if(req.managerId===target.id)
+      return cb?.({ok:false,error:'A recovery request for this seat is already awaiting approval.'});
+    if(room.recoveryRequests.size>=room.managers.size)return cb?.({ok:false,error:'Too many pending requests. Try later.'});
+    const requestId=crypto.randomBytes(16).toString('hex');
+    room.recoveryRequests.set(requestId,{requesterSocketId:socket.id,managerId:target.id,approverId:approver.id,createdAt:now});
+    cb?.({ok:true,message:`Recovery requested for ${target.name}. Waiting for approval.`});emitState(room);
+  });
+
+  socket.on('decideDraftSeatRecovery', ({requestId,approve}={},cb)=>{
+    const room=rooms.get(socket.data.room),approver=managerForSocket(room,socket);
+    const req=room?.recoveryRequests?.get(String(requestId||''));
+    if(!room||!approver||!req||req.approverId!==approver.id)return cb?.({ok:false,error:'Not authorised to handle this recovery.'});
+    room.recoveryRequests.delete(requestId);
+    const target=room.managers.get(req.managerId),requester=io.sockets.sockets.get(req.requesterSocketId);
+    if(Date.now()-req.createdAt>RECOVERY_REQUEST_MS||!requester||!target||target.connected||room.phase==='lobby'){
+      if(requester)requester.emit('draftSeatRecoveryDenied',{message:'Recovery expired or the manager has already rejoined.'});
+      emitState(room);return cb?.({ok:false,error:'Recovery request expired or is no longer valid.'});
+    }
+    if(!approve){requester.emit('draftSeatRecoveryDenied',{message:'Seat recovery was declined by the approver.'});
+      emitState(room);return cb?.({ok:true});}
+    if(requester.data.room||requester.data.managerId){emitState(room);return cb?.({ok:false,error:'Requesting device already has a room session.'});}
+    bindSeatToSocket(room,target,requester,{rotateToken:true});
+    requester.emit('draftSeatRecovered',{managerId:target.id,reconnectToken:target.reconnectToken,state:roomPublic(room,target.id)});
+    cb?.({ok:true});emitState(room);
   });
 
   socket.on('leaveLobby', (_,cb)=>{
@@ -1872,7 +1988,7 @@ io.on('connection', socket=>{
 
   socket.on('setMode', ({mode})=>{
     const room=rooms.get(socket.data.room);
-    if(!room||room.phase!=='lobby'||!socketIsHost(room,socket)||!MODE_LABELS[mode])return;
+    if(!room||room.phase!=='lobby'||!socketIsHost(room,socket)||!ACTIVE_MODES.has(mode))return;
     room.mode=mode;
     for(const m of room.managers.values()){m.ready=false;if(mode!=='hard')m.formation=null;}
     emitState(room);
@@ -2100,7 +2216,7 @@ io.on('connection', socket=>{
 
   socket.on('commissionPause', ({paused},cb)=>{
     const room=rooms.get(socket.data.room);if(!room||room.phase!=='draft'||!socketIsHost(room,socket))return;
-    room.paused=!!paused;cb?.({ok:true});emitState(room);
+    room.paused=!!paused;if(!room.paused&&room.nominationFinalPickManagerId)scheduleOfflineNominationFinalPick(room);cb?.({ok:true});emitState(room);
   });
 
   socket.on('commissionRestartAuction', (_,cb)=>{
@@ -2133,11 +2249,11 @@ io.on('connection', socket=>{
 
   socket.on('commissionAbandonDraft', (_,cb)=>{
     const room=rooms.get(socket.data.room);if(!room||!['draft','team_build'].includes(room.phase)||!socketIsHost(room,socket))return;
-    clearInterval(room.timer);room.timer=null;room.phase='lobby';room.pool=[];room.initialPoolSize=0;room.auctionIndex=0;room.shownCount=0;room.current=null;room.paused=false;
+    clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;clearInterval(room.timer);room.timer=null;room.phase='lobby';room.pool=[];room.initialPoolSize=0;room.auctionIndex=0;room.shownCount=0;room.current=null;room.paused=false;
     room.teamAssessments=null;room.matchProfiles=null;room.simulation=null;room.officialSimulation=null;room.simulationRevealCount=0;room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;
-    room.nominationAvailableIds=new Set();room.nominationOrder=[];room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=null;
+    room.recoveryRequests?.clear();room.nominationAvailableIds=new Set();room.nominationOrder=[];room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=null;
     for(const m of room.managers.values()){resetManagerForDraft(m);m.ready=false;if(room.mode!=='hard')m.formation=null;}
-    cb?.({ok:true});emitState(room);
+    cleanupOfflineLobbySeats(room);cb?.({ok:true});emitState(room);
   });
 
   socket.on('startSimulation', async (_,cb)=>{
@@ -2204,29 +2320,28 @@ io.on('connection', socket=>{
 
   socket.on('playAgain', (_,cb)=>{
     const room=rooms.get(socket.data.room);if(!room||!['finished','reveal','results'].includes(room.phase)||!socketIsHost(room,socket))return;
-    clearInterval(room.timer);room.timer=null;room.phase='lobby';room.pool=[];room.initialPoolSize=0;room.auctionIndex=0;room.shownCount=0;room.current=null;room.paused=false;
+    clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;clearInterval(room.timer);room.timer=null;room.phase='lobby';room.pool=[];room.initialPoolSize=0;room.auctionIndex=0;room.shownCount=0;room.current=null;room.paused=false;
     room.teamAssessments=null;room.matchProfiles=null;room.simulation=null;room.officialSimulation=null;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;room.saveToHistory=true;
-    room.nominationAvailableIds=new Set();room.nominationOrder=[];room.nominationCursor=-1;room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=null;
+    room.recoveryRequests?.clear();room.nominationAvailableIds=new Set();room.nominationOrder=[];room.nominationCursor=-1;room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=null;
     for(const m of room.managers.values()){resetManagerForDraft(m);m.ready=false;if(room.mode!=='hard')m.formation=null;}
-    cb?.({ok:true});emitState(room);
+    cleanupOfflineLobbySeats(room);cb?.({ok:true});emitState(room);
   });
 
   socket.on('disconnect',()=>{
+    for(const room of rooms.values()){
+      let changed=false;for(const [id,req] of room.recoveryRequests||[]){
+        if(req.requesterSocketId===socket.id){room.recoveryRequests.delete(id);changed=true;}
+      }
+      if(changed)emitState(room);
+    }
     const code=socket.data.room, managerId=managerIdForSocket(socket);
     const room=rooms.get(code);if(!room||!managerId)return;
     const m=room.managers.get(managerId);if(!m||m.socketId!==socket.id)return;
     m.connected=false;m.socketId=null;
-    if(m.disconnectTimer)clearTimeout(m.disconnectTimer);
-    m.disconnectTimer=setTimeout(()=>{
-      const liveRoom=rooms.get(code), liveManager=liveRoom?.managers.get(managerId);
-      if(!liveRoom||!liveManager||liveManager.connected)return;
-      liveRoom.managers.delete(managerId);
-      if(liveManager.disconnectTimer)clearTimeout(liveManager.disconnectTimer);
-      if(liveRoom.managers.size===0){clearInterval(liveRoom.timer);rooms.delete(code);return;}
-      if(liveRoom.hostId===managerId)liveRoom.hostId=[...liveRoom.managers.keys()][0];
-      if(liveRoom.mode==='nomination')liveRoom.nominationOrder=(liveRoom.nominationOrder||[]).filter(id=>id!==managerId);
-      emitState(liveRoom);
-    },RECONNECT_GRACE_MS);
+    // Once the auction starts, managers are permanent participants in this competition.
+    // Lobby seats still expire after the normal grace period; draft seats never do.
+    scheduleLobbyDisconnect(room,m);
+    if(room.nominationFinalPickManagerId===m.id)scheduleOfflineNominationFinalPick(room);
     emitState(room);
   });
 });
