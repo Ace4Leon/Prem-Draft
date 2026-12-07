@@ -730,3 +730,18 @@ body[data-theme="immersive"] .record-averages-table .record-sticky-name{backgrou
 
 /* MATCH Beta private qualitative tactical guidance */
 .match-choice-indicators{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:9px}.match-choice-indicators>div{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--border-color,rgba(150,150,150,.25));padding:10px;border-radius:9px}.match-choice-indicators span{font-size:.87rem}.match-choice-indicators strong{font-size:.96rem;text-align:right}.match-reveal-indicators{margin:12px 0}@media(max-width:490px){.match-choice-indicators{grid-template-columns:1fr}}
+
+/* v16.4: Immersive Records contrast, including alternating pinned manager names. */
+body[data-theme="immersive"] .record-averages-table .record-sticky-name,
+body[data-theme="immersive"] .record-averages-table tbody tr:nth-child(even) .record-sticky-name{background:#10251e;color:#eef7f3}
+body[data-theme="immersive"] .record-averages-table .record-sticky-name .record-profile-link,
+body[data-theme="immersive"] .records-header .record-profile-link,
+body[data-theme="immersive"] .record-manager-choices label{color:#eef7f3}
+body[data-theme="immersive"] .record-averages-table .record-sticky-name .record-profile-link:hover{color:#b5ed83}
+/* Compact upper Results actions and secure returning-manager approvals. */
+.post-sim-controls{margin:10px 0 18px;display:flex;gap:10px;flex-wrap:wrap}
+.post-sim-controls button{flex:1 1 170px}
+.seat-recovery-approvals{border:1px solid #c18d38}
+.seat-recovery-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid rgba(128,128,128,.2)}
+.seat-recovery-row>div{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:520px){.seat-recovery-row{flex-direction:column;align-items:stretch}.seat-recovery-row button{flex:1}.post-sim-controls button{flex-basis:100%}}
