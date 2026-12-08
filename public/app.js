@@ -264,6 +264,9 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&l
 function me(){return state?.managers.find(m=>m.id===meId)}
 function managerName(id){return state?.managers.find(m=>m.id===id)?.name||'—'}
 function packName(){return state?.packLabels?.[state.pack]||'Player Pack'}
+function isActionBeta(){return state?.pack==='all_time_prem_action_beta'}
+function simEngineLabel(){return isActionBeta()?'Action Sim (Beta)':state?.simulationEngine==='match_beta'?'Project MATCH':'Classic'}
+function actionPlayerProfile(p){return isActionBeta()&&p?.playerProfile?`<div class="action-player-profile">Player Profile: ${esc(p.playerProfile)}</div>`:''}
 function modeName(){return state?.modeLabels?.[state.mode]||'Game Mode'}
 function isFreeformLike(){return ['freeform','nomination','blind','priority'].includes(state?.mode)}
 function commissionerMarkup(){
@@ -307,7 +310,7 @@ function hardSquadHtml(m){
   return assignedSlots(m).map(s=>`<div class="slot"><b>${s.pos}</b><div>${s.player?esc(s.player.name):'—'}</div></div><div class="slot slot-price">${s.player?`£${s.player.price}m`:''}</div>`).join('');
 }
 function freeformDraftSquadHtml(m){
-  return m.squad.length ? m.squad.map((p,i)=>`<div class="simple-player"><div><b>${i+1}. ${esc(p.name)}</b><div class="muted small">${p.positions.join(' / ')}</div></div><b>£${p.price}m</b></div>`).join('') : '<div class="muted">No players yet.</div>';
+  return m.squad.length ? m.squad.map((p,i)=>`<div class="simple-player"><div><b>${i+1}. ${esc(p.name)}</b><div class="muted small">${p.positions.join(' / ')}</div>${actionPlayerProfile(p)}</div><b>£${p.price}m</b></div>`).join('') : '<div class="muted">No players yet.</div>';
 }
 
 function recordsConnectionHtml(){
@@ -459,23 +462,23 @@ function phase12Lobby(){
   $('setupCaption').textContent=host?'Host controls':'View only';
   const selectedVisibility=state.priorityVisibility||'visible';
   const priorityHtml=state.mode==='priority'?`<div class="setting-line"><span class="field-title">Priority Bid visibility</span>${host?`<div class="visibility-choices"><button class="visibility-btn ${selectedVisibility==='visible'?'selected':''} priority-visibility" data-visibility="visible" type="button">◉ Visible</button><button class="visibility-btn ${selectedVisibility==='hidden'?'selected':''} priority-visibility" data-visibility="hidden" type="button">◉ Hidden</button></div>`:`<div class="summary-value">${selectedVisibility==='visible'?'Visible':'Hidden'}</div>`}<p class="setting-help">${selectedVisibility==='hidden'?"Opponent bids, squads, budgets, winners and prices stay hidden during the draft.":"Opponent squads and budgets are visible during the draft."}</p></div>`:'';
-  const officialChecked=state.saveToHistory!==false;
+  const officialChecked=!isActionBeta()&&state.saveToHistory!==false;
   if(host){
-    const modes=Object.entries(state.modeLabels||{}).filter(([k])=>k!=='hard');
+    const modes=Object.entries(state.modeLabels||{}).filter(([k])=>k!=='hard'&&(!isActionBeta()||['freeform','blind'].includes(k)));
     const modeOptions=(state.mode==='hard'?'<option value="hard" selected disabled>Hard Mode (Legacy)</option>':'')+modes.map(([k,label])=>`<option value="${esc(k)}" ${state.mode===k?'selected':''}>${esc(label)}</option>`).join('');
     const packOptions=Object.entries(state.packLabels||{}).map(([k,label])=>`<option value="${esc(k)}" ${state.pack===k?'selected':''}>${esc(label)} (${state.packCounts?.[k]||0} players)</option>`).join('');
-    $('setupContent').innerHTML=`<div class="setting-rows"><div class="setting-line"><label for="mode">Game mode</label><div class="select-holder"><select class="control-select" id="mode">${modeOptions}</select></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p></div><div class="setting-line"><label for="simulationEngine">Simulation engine</label><div class="select-holder"><select class="control-select" id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH</option></select></div><p class="setting-help">${state.simulationEngine==='match_beta'?'Competitive player-driven chances with tactics and roles.':'Original match simulation.'}</p></div><div class="setting-line"><label for="pack">Player pack</label><div class="select-holder"><select class="control-select" id="pack">${packOptions}</select></div></div>${priorityHtml}<div class="setting-divider"></div><label class="official-row"><input id="saveToHistory" type="checkbox" ${officialChecked?'checked':''}><div><b>Save to All-Time Records</b><span>${officialChecked?'Official game · counts towards permanent records.':'Practice / unranked · no changes to permanent leaderboards.'}</span></div></label></div>`;
+    $('setupContent').innerHTML=`<div class="setting-rows"><div class="setting-line"><label for="mode">Game mode</label><div class="select-holder"><select class="control-select" id="mode">${modeOptions}</select></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p></div><div class="setting-line"><label>Simulation engine</label>${isActionBeta()?'<div class="summary-value">Action Sim (Beta) · Experimental</div><p class="setting-help">Only for this pack. No permanent Records.</p>':`<div class="select-holder"><select class="control-select" id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH</option></select></div><p class="setting-help">${state.simulationEngine==='match_beta'?'Competitive player-driven chances with tactics and roles.':'Original match simulation.'}</p>`}</div><div class="setting-line"><label for="pack">Player pack</label><div class="select-holder"><select class="control-select" id="pack">${packOptions}</select></div></div>${priorityHtml}<div class="setting-divider"></div>${isActionBeta()?'<p class="setting-help">Action Sim Beta is excluded from permanent Records.</p>':`<label class="official-row"><input id="saveToHistory" type="checkbox" ${officialChecked?'checked':''}><div><b>Save to All-Time Records</b><span>${officialChecked?'Official game · counts towards permanent records.':'Practice / unranked · no changes to permanent leaderboards.'}</span></div></label>`}</div>`;
     $('mode').onchange=e=>socket.emit('setMode',{mode:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     $('pack').onchange=e=>socket.emit('setPack',{pack:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
-    $('simulationEngine').onchange=e=>socket.emit('setSimulationEngine',{engine:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
-    $('saveToHistory').onchange=e=>socket.emit('setSaveToHistory',{save:e.target.checked},r=>{if(r&&!r.ok)showToast(r.error)});
+    if($('simulationEngine'))$('simulationEngine').onchange=e=>socket.emit('setSimulationEngine',{engine:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
+    if($('saveToHistory'))$('saveToHistory').onchange=e=>socket.emit('setSaveToHistory',{save:e.target.checked},r=>{if(r&&!r.ok)showToast(r.error)});
     document.querySelectorAll('.phased-ui .priority-visibility').forEach(b=>b.onclick=()=>socket.emit('setPriorityVisibility',{visibility:b.dataset.visibility},r=>{if(r&&!r.ok)showToast(r.error)}));
   }else{
-    $('setupContent').innerHTML=`<div class="summary-row"><span class="summary-label">Game mode</span><span class="summary-value">${esc(modeLabel)}</span></div><div class="summary-row"><span class="summary-label">Simulation</span><span class="summary-value">${state.simulationEngine==='match_beta'?'Project MATCH':'Classic'}</span></div><div class="summary-row"><span class="summary-label">Player pack</span><span class="summary-value">${esc(packLabel)}</span></div>${state.mode==='priority'?`<div class="summary-row"><span class="summary-label">Visibility</span><span class="summary-value">${selectedVisibility==='hidden'?'Hidden':'Visible'}</span></div>`:''}<div class="summary-row"><span class="summary-label">Records</span><span class="summary-value">${officialChecked?'Official game':'Practice / unranked'}</span></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p>`;
+    $('setupContent').innerHTML=`<div class="summary-row"><span class="summary-label">Game mode</span><span class="summary-value">${esc(modeLabel)}</span></div><div class="summary-row"><span class="summary-label">Simulation</span><span class="summary-value">${simEngineLabel()}</span></div><div class="summary-row"><span class="summary-label">Player pack</span><span class="summary-value">${esc(packLabel)}</span></div>${state.mode==='priority'?`<div class="summary-row"><span class="summary-label">Visibility</span><span class="summary-value">${selectedVisibility==='hidden'?'Hidden':'Visible'}</span></div>`:''}<div class="summary-row"><span class="summary-label">Records</span><span class="summary-value">${isActionBeta()?'Experimental · no Records':officialChecked?'Official game':'Practice / unranked'}</span></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p>`;
   }
   // One glanceable line of setup information; the detailed editor is optional.
   const shortPackLabel=packLabel.replace(/\s*\([^)]*\)/g,'').replace('Current Premier League','Current Prem');
-  const gameDetails=`${esc(modeLabel)} · ${esc(shortPackLabel)} · ${state.simulationEngine==='match_beta'?'Project MATCH':'Classic'} · ${officialChecked?'Official':'Practice'}${state.mode==='priority'?` · ${selectedVisibility==='hidden'?'Hidden':'Visible'}`:''}`;
+  const gameDetails=`${esc(modeLabel)} · ${esc(shortPackLabel)} · ${simEngineLabel()} · ${isActionBeta()?'Beta':officialChecked?'Official':'Practice'}${state.mode==='priority'?` · ${selectedVisibility==='hidden'?'Hidden':'Visible'}`:''}`;
   $('launchArea').innerHTML=host
     ? `<div class="launch-top"><strong>Auction</strong><span>${readyCount}/${total} ready</span></div><button class="launch-btn" id="start" ${allReady?'':'disabled'}>Start auction</button>${!allReady?`<p class="launch-hint">${total<2?'Invite at least one more manager.':'Waiting for everyone to ready up.'}</p>`:''}`
     : `<div class="launch-top"><strong>${m.ready?'Waiting for host':'Waiting for players'}</strong><span>${readyCount}/${total} ready</span></div>`;
@@ -922,7 +925,7 @@ function lobby(){
   if(visualTheme==='immersive'){phase12Lobby();return;}
   const m=me(),host=state.hostId===meId;
   const packOptions=Object.entries(state.packLabels||{}).map(([key,label])=>`<option value="${key}" ${state.pack===key?'selected':''}>${esc(label)} (${state.packCounts?.[key]||0} players)</option>`).join('');
-  const mainModeEntries=Object.entries(state.modeLabels||{}).filter(([key])=>key!=='hard');
+  const mainModeEntries=Object.entries(state.modeLabels||{}).filter(([key])=>key!=='hard'&&(!isActionBeta()||['freeform','blind'].includes(key)));
   const modeOptions=`${state.mode==='hard'?'<option value="hard" selected disabled>Hard Mode (Legacy)</option>':''}${mainModeEntries.map(([key,label])=>`<option value="${key}" ${state.mode===key?'selected':''}>${esc(label)}</option>`).join('')}`;
   const descriptions={
     freeform:'Draft any 11 players in the normal open auction. Choose and arrange your formation after the draft.',
@@ -942,9 +945,9 @@ function lobby(){
   ${firstProfileReminder}
   <div class="card"><h2>Game mode</h2>${host?`<select id="mode">${modeOptions}</select>`:`<div class="pack-display"><b>${esc(modeName())}</b></div>`}<p class="muted small">${esc(descriptions[state.mode]||'')}</p>${legacyControl}</div>
   ${prioritySettings}
-  <div class="card"><h2>Simulation engine</h2>${host?`<select id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic · current simulation</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH · Competitive</option></select>`:`<div class="pack-display"><b>${state.simulationEngine==='match_beta'?'Project MATCH':'Classic Simulation'}</b></div>`}<p class="muted small">${state.simulationEngine==='match_beta'?'Player-driven chances with four playing styles and three player responsibilities. Games can count towards permanent Records, just like Classic.':'The existing match engine, unchanged.'}</p></div>
+  <div class="card"><h2>Simulation engine</h2>${isActionBeta()?'<div class="pack-display"><b>Action Sim (Beta) · Experimental</b></div>':host?`<select id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic · current simulation</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH · Competitive</option></select>`:`<div class="pack-display"><b>${state.simulationEngine==='match_beta'?'Project MATCH':'Classic Simulation'}</b></div>`}<p class="muted small">${isActionBeta()?'Separate action-by-action simulator · Freeform and Blind Bid only · no permanent Records.':state.simulationEngine==='match_beta'?'Player-driven chances with four playing styles and three player responsibilities. Games can count towards permanent Records, just like Classic.':'The existing match engine, unchanged.'}</p></div>
   <div class="card"><h2>Player pack</h2>${host?`<select id="pack">${packOptions}</select><p class="muted small">Changing the pack makes everyone ready up again.</p>`:`<div class="pack-display"><b>${esc(packName())}</b><span class="muted">${state.packCounts?.[state.pack]||0} players</span></div>`}</div>
-  <div class="card record-save-card"><label class="record-save-toggle"><input id="saveToHistory" type="checkbox" ${state.saveToHistory!==false?'checked':''} ${host?'':'disabled'}><span><b>Save this game to All-Time Records</b><small>${state.saveToHistory!==false?'Official game · completed simulation will count permanently.':'Practice / unranked · permanent leaderboards will not change.'}</small></span></label>${host?'':'<div class="muted small">Only the host can change this before the draft starts.</div>'}</div>
+  ${isActionBeta()?'<div class="card record-save-card"><b>Action Sim Beta · Practice only</b><p class="muted small">No permanent Records are saved for this experimental pack.</p></div>':`<div class="card record-save-card"><label class="record-save-toggle"><input id="saveToHistory" type="checkbox" ${state.saveToHistory!==false?'checked':''} ${host?'':'disabled'}><span><b>Save this game to All-Time Records</b><small>${state.saveToHistory!==false?'Official game · completed simulation will count permanently.':'Practice / unranked · permanent leaderboards will not change.'}</small></span></label>${host?'':'<div class="muted small">Only the host can change this before the draft starts.</div>'}</div>`}
   ${formationCard}
   <div class="card"><h2>Managers</h2>${managersHtml}</div>
   ${host?`<button class="primary big" id="start">Start draft</button>`:''}`);
@@ -962,8 +965,8 @@ function lobby(){
     socket.emit('removeLobbyManager',{managerId:b.dataset.manager},r=>{if(!r?.ok)showToast(r?.error||'Could not remove manager')});
   });
   if(host){
-    document.querySelector('#mode').onchange=e=>socket.emit('setMode',{mode:e.target.value});
-    document.querySelector('#simulationEngine').onchange=e=>socket.emit('setSimulationEngine',{engine:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
+    document.querySelector('#mode').onchange=e=>socket.emit('setMode',{mode:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
+    const engineSelect=document.querySelector('#simulationEngine');if(engineSelect)engineSelect.onchange=e=>socket.emit('setSimulationEngine',{engine:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     document.querySelector('#pack').onchange=e=>socket.emit('setPack',{pack:e.target.value});
     const save=document.querySelector('#saveToHistory');if(save)save.onchange=e=>socket.emit('setSaveToHistory',{save:e.target.checked},r=>{if(r&&!r.ok)showToast(r.error)});
     document.querySelectorAll('.priority-visibility').forEach(b=>b.onclick=()=>socket.emit('setPriorityVisibility',{visibility:b.dataset.visibility},r=>{if(r&&!r.ok)showToast(r.error)}));
@@ -1107,7 +1110,7 @@ function blindDraftPanel(m,c){
     controls=`<div class="blind-controls"><label>${tieStage?'Tiebreak bid':'Your sealed bid'}</label><div class="blind-bid-row"><span>£</span><input id="blindBidInput" type="number" min="${min}" max="${max}" step="1" value="${bid}" ${locked||state.paused?'disabled':''}><span>m</span></div><div class="row"><button class="secondary grow blind-add" data-add="1" ${locked||state.paused?'disabled':''}>+£1m</button><button class="secondary grow blind-add" data-add="2" ${locked||state.paused?'disabled':''}>+£2m</button><button class="secondary grow blind-add" data-add="5" ${locked||state.paused?'disabled':''}>+£5m</button></div>${!tieStage?`<div class="spacer9"></div><button class="secondary big" id="blindNoBid" ${locked||state.paused?'disabled':''}>No bid (£0)</button>`:''}<div class="blind-decision">${bid>0?`Current decision: <b>£${bid}m bid</b>`:'Current decision: <b>No bid</b>'}${locked?' · LOCKED':''}</div><button class="${locked?'secondary':'primary'} big" id="blindLock" ${state.paused?'disabled':''}>${locked?'Unlock Decision':'Lock Decision'}</button></div>`;
   }
   const counter=tieStage?'TIEBREAK · 10 SECOND ROUND':`PLAYER ${state.shownCount||1} OF ${state.poolSize||'—'}`;
-  return `<div class="card budget"><div><div class="muted">YOUR BUDGET</div><strong>£${m.budget}m</strong></div><div class="right"><div class="muted">YOUR SQUAD</div><strong>${m.squad.length}/11</strong></div></div><div class="card auction blind-auction"><div class="player-counter">${counter}</div><div id="timer" class="timer ${c.timeLeft<=5?'warn':''}">${c.timeLeft}</div><div class="player">${esc(c.player.name)}</div><div class="positions">${esc(c.player.positions.join(' / '))}</div>${c.blindEndgame?'<div class="required blind-endgame"><b>ENDGAME</b><div>Remaining players are compulsory. If nobody bids, this player will be assigned for £1m to an eligible manager with the most open squad slots; exact ties are completely random.</div></div>':''}${tieStage?'<div class="required">Only managers tied for the highest first-round bid can bid in this round. The original tied bid is your minimum.</div>':'<div class="blind-note">Nobody can see your bid, lock status, squad or remaining budget.</div>'}${state.paused?'<div class="required">Draft paused by commissioner.</div>':''}<div class="spacer14"></div>${controls}</div>`;
+  return `<div class="card budget"><div><div class="muted">YOUR BUDGET</div><strong>£${m.budget}m</strong></div><div class="right"><div class="muted">YOUR SQUAD</div><strong>${m.squad.length}/11</strong></div></div><div class="card auction blind-auction"><div class="player-counter">${counter}</div><div id="timer" class="timer ${c.timeLeft<=5?'warn':''}">${c.timeLeft}</div><div class="player">${esc(c.player.name)}</div><div class="positions">${esc(c.player.positions.join(' / '))}</div>${actionPlayerProfile(c.player)}${c.blindEndgame?'<div class="required blind-endgame"><b>ENDGAME</b><div>Remaining players are compulsory. If nobody bids, this player will be assigned for £1m to an eligible manager with the most open squad slots; exact ties are completely random.</div></div>':''}${tieStage?'<div class="required">Only managers tied for the highest first-round bid can bid in this round. The original tied bid is your minimum.</div>':'<div class="blind-note">Nobody can see your bid, lock status, squad or remaining budget.</div>'}${state.paused?'<div class="required">Draft paused by commissioner.</div>':''}<div class="spacer14"></div>${controls}</div>`;
 }
 function wireBlindControls(){
   const c=state.current;if(!c||state.mode!=='blind')return;
@@ -1133,7 +1136,7 @@ function openAuctionPanel(m,c){
   }
   const counter=state.mode==='nomination'?`AUCTION ${state.shownCount||1} · ${state.nomination?.availablePlayers?.length||0} STILL AVAILABLE`:`PLAYER ${state.shownCount||1} OF ${state.poolSize||'—'}`;
   const compulsory=mandatory?`<div class="required">${state.mode==='freeform'?'The draft has reached its compulsory endgame. If nobody bids, this player will go for £1m to an eligible manager with the most open squad slots; exact ties are completely random.':'This player cannot safely be skipped. If nobody bids, they will be randomly assigned for £1m to one eligible manager.'}</div>`:'';
-  return `<div class="card budget"><div><div class="muted">YOUR BUDGET</div><strong>£${m.budget}m</strong></div><div class="right"><div class="muted">SQUAD</div><strong>${m.squad.length}/11</strong></div></div>${c?`<div class="card auction"><div class="player-counter">${counter}</div><div id="timer" class="timer ${c.timeLeft<=5?'warn':''}">${c.timeLeft}</div><div class="player">${esc(c.player.name)}</div><div class="positions">${c.player.positions.join(' / ')}</div>${state.mode==='freeform'?scarcityHtml(c):''}${compulsory}<div class="bidvalue" id="currentBidValue">£${currentBid}m</div><div class="leader" id="currentBidLeader">${c.bidderId?esc(managerName(c.bidderId))+' leads':'No bids yet'}</div>${isOut?'<div class="out-status">You are out of the bidding for this player. Place a bid or tap again to re-enter.</div>':''}${state.paused?'<div class="required">Draft paused by commissioner.</div>':''}<div class="spacer14"></div>${controls}</div>`:'<div class="card">Loading next player…</div>'}`;
+  return `<div class="card budget"><div><div class="muted">YOUR BUDGET</div><strong>£${m.budget}m</strong></div><div class="right"><div class="muted">SQUAD</div><strong>${m.squad.length}/11</strong></div></div>${c?`<div class="card auction"><div class="player-counter">${counter}</div><div id="timer" class="timer ${c.timeLeft<=5?'warn':''}">${c.timeLeft}</div><div class="player">${esc(c.player.name)}</div><div class="positions">${c.player.positions.join(' / ')}</div>${actionPlayerProfile(c.player)}${state.mode==='freeform'?scarcityHtml(c):''}${compulsory}<div class="bidvalue" id="currentBidValue">£${currentBid}m</div><div class="leader" id="currentBidLeader">${c.bidderId?esc(managerName(c.bidderId))+' leads':'No bids yet'}</div>${isOut?'<div class="out-status">You are out of the bidding for this player. Place a bid or tap again to re-enter.</div>':''}${state.paused?'<div class="required">Draft paused by commissioner.</div>':''}<div class="spacer14"></div>${controls}</div>`:'<div class="card">Loading next player…</div>'}`;
 }
 function updateCustomBidValidity(){
   const input=document.querySelector('#customBidInput'),hint=document.querySelector('#customBidHint'),submit=document.querySelector('#customBidSubmit');
@@ -1212,6 +1215,10 @@ function formationOptionsHtml(selected){
 }
 
 function tacticsCardHtml(m){
+  if(isActionBeta()){
+    const labels={balanced:'Balanced',possession:'Possession & Control',direct:'Direct & Counterattack',press:'High Press'},selected=m.tactics?.style||'balanced';
+    return `<div class="card action-tactics-card"><h2>Playing style</h2><select id="actionStyle">${Object.entries(labels).map(([id,label])=>`<option value="${id}" ${selected===id?'selected':''}>${label}</option>`).join('')}</select><p class="muted small">For this experimental beta, all playing styles use the same neutral simulation settings. Your choice is saved but does not affect the match.</p></div>`;
+  }
   if(state.simulationEngine!=='match_beta')return '';
   const pr=state.tacticPreview,raw=m.tactics||{},style=raw.style||'balanced';
   const styleLabels=state.matchStyles||{balanced:'Balanced',possession:'Possession & Control',direct:'Direct & Counterattack',press:'High Press'};
@@ -1230,6 +1237,7 @@ function tacticsCardHtml(m){
   </div>`;
 }
 function wireTactics(){
+  if(isActionBeta()){const control=document.querySelector('#actionStyle');if(control)control.onchange=()=>socket.emit('setTactics',{style:control.value},r=>{if(!r?.ok)showToast(r?.error||'Could not save playing style')});return;}
   if(state.simulationEngine!=='match_beta')return;
   const style=document.querySelector('#matchStyle');if(!style)return;
   const send=()=>{
@@ -1257,7 +1265,7 @@ function teamBuild(){
     <div class="card"><h2>Your players</h2><div class="player-picker">${m.squad.map(p=>{
       const idx=m.lineup?.indexOf(p.id);
       const slotLabel=m.finalFormation&&idx>=0?FF_LAYOUTS[m.finalFormation]?.slots[idx]:'';
-      return `<button type="button" class="picker-player" data-player="${p.id}" ${selectedLineupSlot===null?'disabled':''}><span><b>${esc(p.name)}</b><small>${esc(p.positions.join(' / '))}</small></span><span class="picker-position">${slotLabel||'—'}</span></button>`;
+      return `<button type="button" class="picker-player" data-player="${p.id}" ${selectedLineupSlot===null?'disabled':''}><span><b>${esc(p.name)}</b><small>${esc(p.positions.join(' / '))}</small>${actionPlayerProfile(p)}</span><span class="picker-position">${slotLabel||'—'}</span></button>`;
     }).join('')}</div></div>
     ${tacticsCardHtml(m)}
     <div class="card"><h2>Managers</h2>${state.managers.map(x=>`<div class="manager manager-colour-row" style="--manager-color:${esc(x.color||'#64748b')}"><b class="manager-name-with-dot">${managerNameHtml(x)}</b><div data-team-status="${esc(x.id)}" class="${x.teamReady?'ready':'notready'}">${x.teamReady?'TEAM SET':'ARRANGING'}</div></div>`).join('')}</div>
@@ -1282,6 +1290,7 @@ function teamBuild(){
 
 
 function ratingPanelHtml(r){
+  if(isActionBeta()&&r)return `<div class="ratings"><div class="overall-rating"><span>OVERALL</span><strong>${r.overall}</strong></div><div class="rating-grid">${['attack','midfield','defence'].map(k=>`<div><span>${k[0].toUpperCase()+k.slice(1)}</span><b>${r[k]}</b></div>`).join('')}</div></div>`;
   if(!r)return '<div class="muted small">Pre-simulation team ratings unavailable for this saved team.</div>';
   return `<div class="ratings"><div class="overall-rating"><span>OVERALL</span><strong>${r.overall}</strong></div><div class="rating-grid"><div><span>Attack</span><b>${r.attack}</b></div><div><span>Midfield</span><b>${r.midfield}</b></div><div><span>Defence</span><b>${r.defence}</b></div><div><span>Positional Fit</span><b>${r.positionalFit}</b></div><div><span>Team Balance</span><b>${r.teamBalance}</b></div>${r.attackBalance!==undefined?`<div><span>Attack Balance</span><b>${r.attackBalance}</b></div><div><span>Midfield Balance</span><b>${r.midfieldBalance}</b></div><div><span>Defence Balance</span><b>${r.defenceBalance}</b></div><div><span>Wide Partnerships</span><b>${r.width}</b></div>`:`<div><span>Formation Fit (legacy)</span><b>${r.formationSuitability??'—'}</b></div>`}</div></div>`;
 }
@@ -1323,6 +1332,11 @@ function teamPerformanceTableHtml(m,playerStats,matches){
   return `<div class="table-wrap"><table class="player-stats-table full-team-stats"><thead><tr><th>Player</th><th>Pos</th><th>Apps</th><th>G</th><th>A</th><th>Saves</th><th>CS</th><th>POTM</th><th>Avg</th></tr></thead><tbody>${[...ordered,...rest].map(p=>`<tr><td><b>${esc(p.player)}</b></td><td>${esc(p.deployedSlot||'—')}</td><td>${p.apps??0}</td><td>${p.goals??0}</td><td>${p.assists??0}</td><td>${p.saves??0}</td><td>${p.cleanSheets??0}</td><td>${playerPotmCount(p.playerId,matches)}</td><td><b>${Number(p.avgRating||0).toFixed(2)}</b></td></tr>`).join('')}</tbody></table></div>`;
 }
 function teamReviewHtml(managers,playerStats,selectedId,historical=false,matches=[]){
+  if(isActionBeta()&&!historical){
+    const chosen=managers.find(m=>String(m.id)===String(selectedId))||managers[0];
+    const rows=(playerStats||[]).filter(p=>p.managerId===chosen.id);
+    return `<div class="card"><h2>Action Sim · Player statistics</h2><div class="team-review-switch">${managers.map(m=>`<button class="result-tab ${m.id===chosen.id?'active':''}" data-team-review="${esc(m.id)}">${esc(m.name)}</button>`).join('')}</div><h3>${esc(chosen.name)}</h3>${ratingPanelHtml(state.teamRatings?.[chosen.id])}<div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Pos</th><th>Apps</th><th>G</th><th>Shots</th><th>xG</th><th>Passes</th><th>Accuracy</th><th>Carries</th><th>Take-ons</th><th>Regains</th><th>Saves</th></tr></thead><tbody>${rows.map(p=>`<tr><td>${esc(p.player)}</td><td>${esc(p.deployedSlot)}</td><td>${p.apps}</td><td>${p.goals}</td><td>${p.shots}</td><td>${Number(p.xg).toFixed(2)}</td><td>${p.completed}/${p.passes}</td><td>${p.passAccuracy===null?'—':p.passAccuracy+'%'}</td><td>${p.carries}</td><td>${p.takeonWins}/${p.takeons}</td><td>${p.regains}</td><td>${p.saves}</td></tr>`).join('')}</tbody></table></div></div>`;
+  }
   if(!managers?.length)return '<div class="card muted">No saved teams available.</div>';
   const chosen=managers.find(m=>reviewManagerKey(m)===String(selectedId||''))||managers[0];
   const idx=managers.indexOf(chosen),prev=managers[(idx-1+managers.length)%managers.length],next=managers[(idx+1)%managers.length];
@@ -1365,7 +1379,7 @@ function reveal(){
   if(host)document.querySelector('#simulate').onclick=()=>socket.emit('startSimulation',{},r=>{if(r&&!r.ok)showToast(r.error)});
 }
 function scorerList(goals){
-  return (goals||[]).length ? goals.map(g=>`${esc(g.player)} ${g.minute}'${g.assist?` <span class="assist">(assist: ${esc(g.assist)})</span>`:''}`).join(' · ') : '—';
+  return (goals||[]).length ? goals.map(g=>`${esc(g.player)}${g.minute?` ${g.minute}'`:''}${g.assist?` <span class="assist">(assist: ${esc(g.assist)})</span>`:''}`).join(' · ') : '—';
 }
 
 function managerColourById(id){
@@ -1398,19 +1412,22 @@ function matchHtml(m,label='League match'){
   const pom=m.playerOfMatch?`<div class="potm">⭐ Player of the Match: <b>${esc(m.playerOfMatch.player)}</b> · ${Number(m.playerOfMatch.rating).toFixed(1)}</div>`:'';
   const shotLine=(Number.isFinite(m.homeShotsOnTarget)&&Number.isFinite(m.awayShotsOnTarget))?`<div class="match-meta"><span>Shots on target ${m.homeShotsOnTarget}–${m.awayShotsOnTarget}</span><span>GK saves ${m.homeSaves??0}–${m.awaySaves??0}</span></div>`:'';
   const homeColour=managerColourById(m.homeId),awayColour=managerColourById(m.awayId);
-  return `<div class="match-card">${label?`<div class="match-label">${esc(label)}${et}</div>`:''}<div class="scoreline"><div>${homeColour?`<span class="manager-dot" style="--manager-color:${esc(homeColour)}"></span>`:''}<b>${esc(m.homeName)}</b><span>HOME</span></div><strong>${m.homeGoals}–${m.awayGoals}${pen}</strong><div class="right-team">${awayColour?`<span class="manager-dot" style="--manager-color:${esc(awayColour)}"></span>`:''}<b>${esc(m.awayName)}</b><span>AWAY</span></div></div><div class="scorers"><div><b>${esc(m.homeName)}:</b> ${scorerList(m.homeScorers)}</div><div><b>${esc(m.awayName)}:</b> ${scorerList(m.awayScorers)}</div></div>${shotLine}${pom}</div>`;
+  return `<div class="match-card">${label?`<div class="match-label">${esc(label)}${et}</div>`:''}<div class="scoreline"><div>${homeColour?`<span class="manager-dot" style="--manager-color:${esc(homeColour)}"></span>`:''}<b>${esc(m.homeName)}</b><span>HOME</span></div><strong>${m.homeGoals}–${m.awayGoals}${pen}</strong><div class="right-team">${awayColour?`<span class="manager-dot" style="--manager-color:${esc(awayColour)}"></span>`:''}<b>${esc(m.awayName)}</b><span>AWAY</span></div></div><div class="scorers"><div><b>${esc(m.homeName)}:</b> ${scorerList(m.homeScorers)}</div><div><b>${esc(m.awayName)}:</b> ${scorerList(m.awayScorers)}</div></div>${Number.isFinite(m.homeXg)&&Number.isFinite(m.awayXg)?`<div class="action-match-stats"><span>Shots ${m.homeShots}–${m.awayShots}</span><span>xG ${Number(m.homeXg).toFixed(2)}–${Number(m.awayXg).toFixed(2)}</span><span>Possession ${m.homePossession}%–${m.awayPossession}%</span></div>`:shotLine}${pom}</div>`;
 }
 function standingsHtml(rows){
   return `<div class="table-wrap"><table class="standings"><thead><tr><th>#</th><th>Manager</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th><th>Pts</th></tr></thead><tbody>${(rows||[]).map((r,i)=>{const c=managerColourById(r.id);return `<tr><td>${i+1}</td><td><b>${c?`<span class="manager-dot" style="--manager-color:${esc(c)}"></span>`:''}${esc(r.name)}</b></td><td>${r.p}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf}</td><td>${r.ga}</td><td>${r.gd>0?'+':''}${r.gd}</td><td><b>${r.pts}</b></td></tr>`}).join('')}</tbody></table></div>`;
 }
 function resultNav(){
-  const tabs=[['season','Season'],['players','Player stats'],['tots','Team of Season'],['session','Session']];
+  const tabs=isActionBeta()?[['season','Season'],['players','Player stats']]:[['season','Season'],['players','Player stats'],['tots','Team of Season'],['session','Session']];
   return `<div class="result-tabs">${tabs.map(([key,label])=>`<button class="result-tab ${resultsTab===key?'active':''}" data-result-tab="${key}">${label}</button>`).join('')}</div>`;
 }
 function wireResultTabs(){
   document.querySelectorAll('[data-result-tab]').forEach(b=>b.onclick=()=>{resultsTab=b.dataset.resultTab;results()});
 }
 function leaderboardHtml(metric){
+  if(isActionBeta()){const labels={goals:'Goals',shots:'Shots',passes:'Completed passes',saves:'Saves'};
+    if(!labels[metric])metric='goals';const rows=state.simulation?.leaderboards?.[metric]||[];
+    return `<div class="stat-switch">${Object.entries(labels).map(([k,v])=>`<button class="stat-chip ${metric===k?'active':''}" data-stat="${k}">${v}</button>`).join('')}</div><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Manager</th><th>Pos</th><th>${labels[metric]}</th></tr></thead><tbody>${rows.map(p=>`<tr><td>${esc(p.player)}</td><td>${esc(p.managerName)}</td><td>${esc(p.deployedSlot)}</td><td>${metric==='passes'?p.completed+'/'+p.passes:p[metric]}</td></tr>`).join('')}</tbody></table></div>`;}
   const rows=state.simulation?.leaderboards?.[metric]||[];
   const labels={goals:'Goals',assists:'Assists',saves:'Saves',rating:'Avg rating'};
   const value=p=>metric==='rating'?Number(p.avgRating||0).toFixed(2):(p[metric]??0);
@@ -1457,10 +1474,10 @@ function fullResults(){
     else body=sessionHtml();
     body=`${resultNav()}${body}`;
   }
-  const betaNote=state.simulationEngine==='match_beta'?'<div class="card match-beta-banner"><b>Project MATCH · competitive</b><p class="muted small">Chance-based simulation. Official seasons count towards permanent Records when saving is enabled.</p></div>':'';
+  const betaNote=isActionBeta()?'<div class="card match-beta-banner"><b>Action Sim Beta · experimental</b><p class="muted small">Connected football actions decide matches. No results are saved to permanent Records.</p></div>':state.simulationEngine==='match_beta'?'<div class="card match-beta-banner"><b>Project MATCH · competitive</b><p class="muted small">Chance-based simulation. Official seasons count towards permanent Records when saving is enabled.</p></div>':'';
   const simNote=exhibition?`<div class="card exhibition-banner"><b>Exhibition re-simulation #${state.exhibitionNumber||1}</b><div>This result is just for fun and does not change titles, head-to-heads or session history.</div></div>`:'';
   const controls=host?`<div class="post-sim-controls"><button class="secondary big" id="resimulate">${exhibition?'Re-simulate again':'Re-simulate season'}</button>${exhibition?'<button class="secondary big" id="officialResult">View official result</button>':''}<button class="primary big" id="again">Play again</button></div>`:'<div class="card muted">Waiting for the host to choose what happens next.</div>';
-  shell(`${betaNote}${simNote}<div class="card champion"><div class="muted">${exhibition?'EXHIBITION WINNER':'SEASON CHAMPION'}</div><h1>🏆 ${esc(champion?.name||'Winner')}</h1><p class="muted">${esc(packName())} · ${esc(modeName())}</p></div>${!exhibition?permanentHistoryStatusHtml():''}${controls}${viewToggle}${body}${state.simulationEngine==='match_beta'?'<button class="secondary big" id="exportMatchBeta">🔒 Developer audit (admin code required)</button>':''}<button class="secondary big" id="viewRecords">View All-Time Records</button><div class="spacer10"></div>`);
+  shell(`${betaNote}${simNote}<div class="card champion"><div class="muted">${exhibition?'EXHIBITION WINNER':'SEASON CHAMPION'}</div><h1>🏆 ${esc(champion?.name||'Winner')}</h1><p class="muted">${esc(packName())} · ${esc(modeName())}</p></div>${!exhibition?permanentHistoryStatusHtml():''}${controls}${viewToggle}${body}${state.simulationEngine==='match_beta'?'<button class="secondary big" id="exportMatchBeta">🔒 Developer audit (admin code required)</button>':isActionBeta()?'<button class="secondary big" id="exportActionBeta">🔒 Download full first-fixture ACTION trace (admin only)</button>':''}<button class="secondary big" id="viewRecords">View All-Time Records</button><div class="spacer10"></div>`);
   if(postSimView==='results'){wireResultTabs();wireStatSwitch();}
   document.querySelectorAll('[data-post-view]').forEach(b=>b.onclick=()=>{postSimView=b.dataset.postView;fullResults();});
   document.querySelectorAll('[data-team-review]').forEach(b=>b.onclick=()=>{reviewManagerId=b.dataset.teamReview;fullResults();});
@@ -1471,6 +1488,15 @@ function fullResults(){
       if(!r?.ok)return showToast(r?.error||'Developer audit unavailable');
       const blob=new Blob([JSON.stringify(r.data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=url;link.download='prem-draft-match-audit.json';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
+    });
+  };
+  const actionAudit=document.querySelector('#exportActionBeta');if(actionAudit)actionAudit.onclick=()=>{
+    const code=prompt('Enter the existing Prem Draft admin code to download the complete first-fixture Action Sim trace:','');
+    if(code===null)return;
+    socket.emit('exportActionBetaAudit',{code},r=>{
+      if(!r?.ok)return showToast(r?.error||'ACTION developer audit unavailable');
+      const blob=new Blob([JSON.stringify(r.data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+      link.href=url;link.download='prem-draft-action-sim-first-fixture-audit.json';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
     });
   };
   const recordsButton=document.querySelector('#viewRecords');if(recordsButton)recordsButton.onclick=openRecords;
@@ -1619,7 +1645,7 @@ function spectatorScreen(){
     const table=season.finished?`<div class="card"><h2>Final standings</h2><div class="table-wrap"><table class="standings"><thead><tr><th>Manager</th><th>P</th><th>Pts</th><th>GD</th></tr></thead><tbody>${(season.table||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${m.p??0}</td><td>${m.pts??0}</td><td>${m.gd??0}</td></tr>`).join('')}</tbody></table></div></div>`:'';
     detail=`${winner?`<div class="card champion"><div class="muted">${season.kind==='exhibition'?'EXHIBITION WINNER':'SEASON CHAMPION'}</div><h1>🏆 ${esc(winner.name)}</h1></div>`:''}<div class="card"><h2>Revealed results</h2><p class="muted">${season.shown||0} of ${season.total||0} gameweeks revealed${season.kind==='exhibition'?' · Exhibition (not saved to Records)':''}</p>${rows||'<p class="muted">Waiting for host to reveal gameweeks…</p>'}</div>${table}`;
   }else detail='<div class="card"><p class="muted">You can watch this room while the managers prepare their next draft.</p></div>';
-  shell(`<div class="card spectator-head"><div class="budget"><div><div class="muted small">SPECTATOR · ROOM ${esc(s.code)}</div><h1>${esc(phaseTitles[s.phase]||'Watching live')}</h1></div><button class="secondary small-button" id="spectatorLeave">Leave</button></div><p class="muted small">${esc(s.modeLabel)} · ${esc(s.packLabel)} · ${s.simulationEngine==='match_beta'?'Project MATCH':'Classic'} · ${s.participants.length} managers · ${s.watching||0} watching</p>${s.phase==='lobby'?'<button class="primary big" id="joinNextDraft">Join next draft</button><p class="muted small">You will become a manager only after joining and marking ready.</p>':'<p class="muted small">Read-only access. Your presence never affects the draft or Records.</p>'}</div>${detail}<div class="card"><h2>Managers</h2>${participants}</div><button class="secondary big" id="spectatorRecords">All-Time Records</button>`);
+  shell(`<div class="card spectator-head"><div class="budget"><div><div class="muted small">SPECTATOR · ROOM ${esc(s.code)}</div><h1>${esc(phaseTitles[s.phase]||'Watching live')}</h1></div><button class="secondary small-button" id="spectatorLeave">Leave</button></div><p class="muted small">${esc(s.modeLabel)} · ${esc(s.packLabel)} · ${s.simulationEngine==='action_beta'?'Action Sim (Beta)':s.simulationEngine==='match_beta'?'Project MATCH':'Classic'} · ${s.participants.length} managers · ${s.watching||0} watching</p>${s.phase==='lobby'?'<button class="primary big" id="joinNextDraft">Join next draft</button><p class="muted small">You will become a manager only after joining and marking ready.</p>':'<p class="muted small">Read-only access. Your presence never affects the draft or Records.</p>'}</div>${detail}<div class="card"><h2>Managers</h2>${participants}</div><button class="secondary big" id="spectatorRecords">All-Time Records</button>`);
   document.querySelector('#spectatorLeave').onclick=stopWatching;
   const next=document.querySelector('#joinNextDraft');if(next)next.onclick=joinNextDraft;
   document.querySelector('#spectatorRecords').onclick=openRecords;
