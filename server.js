@@ -9,6 +9,7 @@ const { PACKS, PLAYER_DB } = require('./data/players');
 const { ALL_TIME_PREM_V15_POSITIONS, V14_CHAOS_PACKS_BY_ID, V14_MASTER_MAX_ID } = require('./data/allTimePremV15');
 const { assessLineup, publicAssessment, simulateCompetition, positionalFit } = require('./data/allTimePremSimulation');
 const MATCH = require('./data/matchBeta');
+const ACTION = require('./data/actionBeta');
 
 const app = express();
 const server = http.createServer(app);
@@ -530,6 +531,7 @@ function historyCompetitionPayload(room,simulation){
   };
 }
 async function saveOfficialCompetition(room,simulation){
+  if(room.pack===ACTION.PACK)return {status:'practice',message:'Action Sim Beta is excluded from permanent Records.'};
   if(room.saveToHistory===false)return {status:'practice',message:'Practice game — this official simulation was not saved to All-Time Records.'};
   if(!await initHistoryDb())return {status:'unavailable',message:'Permanent Records are not connected.'};
   const managers=[...room.managers.values()];
@@ -705,6 +707,7 @@ function packPlayers(pack){
       return original ? {...p,packs:original} : p;
     });
   }
+  if(pack===ACTION.PACK)return ACTION.actionPackPlayers();
   const players=PLAYER_DB.filter(p=>p.packs.includes(pack));
   if(pack!=='all_time_prem') return players;
   // Positional eligibility is pack-specific: do not silently alter Current/World packs.
@@ -714,11 +717,12 @@ function packPlayers(pack){
 function packCounts(){
   const counts={chaos:packPlayers('chaos').length};
   for(const key of Object.keys(PACKS)) counts[key]=packPlayers(key).length;
+  counts[ACTION.PACK]=294;
   return counts;
 }
 function publicPlayer(p){
   if(!p) return null;
-  return {id:p.id,name:p.name,positions:p.positions,assignedPosition:p.assignedPosition,price:p.price,forced:!!p.forced};
+  return {id:p.id,name:p.name,positions:p.positions,assignedPosition:p.assignedPosition,price:p.price,forced:!!p.forced,...(p.playerProfile?{playerProfile:p.playerProfile}:{})};
 }
 function managerPublic(m,room,viewerId){
   const blindSecret=(room?.mode==='blind' || (room?.mode==='priority'&&room?.priorityVisibility==='hidden')) && ['draft','team_build'].includes(room.phase) && m.id!==viewerId;
@@ -873,7 +877,7 @@ function completeDraftHistory(room){
 function roomPublic(room,viewerId){
   const ratingsVisible = (room.phase==='reveal' || room.phase==='results');
   const teamRatings = ratingsVisible && room.teamAssessments
-    ? Object.fromEntries([...room.teamAssessments.entries()].map(([id,a])=>[id,publicAssessment(a)]))
+    ? Object.fromEntries([...room.teamAssessments.entries()].map(([id,a])=>[id,room.pack===ACTION.PACK?ACTION.publicAssessment(a):publicAssessment(a)]))
     : null;
   const rankedTeams=ratingsVisible&&room.teamAssessments
     ? [...room.teamAssessments.entries()].sort((a,b)=>b[1].overall-a[1].overall)
@@ -937,10 +941,11 @@ function roomPublic(room,viewerId){
     recoveryRequests: activeRecoveryRequests(room,viewerId),
     priorityVisibility: room.priorityVisibility||'visible',
     pack: room.pack,
-    packLabels: {...PACKS, chaos:'Chaos Mode'},
+    packLabels: {...PACKS,[ACTION.PACK]:'All-Time Premier League — Action Sim (Beta)',chaos:'Chaos Mode'},
     packCounts: packCounts(),
     freeformFormations: SELECTABLE_FREEFORM_FORMATIONS,
     simulationAvailable: true,
+    actionBeta:room.pack===ACTION.PACK,
     teamRatings,
     teamRanking,
     simulation: room.phase==='results' ? publicSimulation(room.simulation,room.simulationEngine) : null,
@@ -950,7 +955,7 @@ function roomPublic(room,viewerId){
     sessionStats: sessionPublic(room),
     historySaveStatus: room.historySaveStatus||null,
     historySaveMessage: room.historySaveMessage||null,
-    saveToHistory: room.saveToHistory!==false,
+    saveToHistory: room.pack===ACTION.PACK?false:room.saveToHistory!==false,
     managers: [...room.managers.values()].map(m=>managerPublic(m,room,viewerId)),
     current,
     nomination,
@@ -994,7 +999,7 @@ function spectatorPublic(room){
       player:publicPlayer(c.player),timeLeft:c.timeLeft??null};
   }
   const out={spectator:true,code:room.code,phase,mode:room.mode,
-    modeLabel:MODE_LABELS[room.mode]||room.mode,packLabel:PACKS[room.pack]||'Chaos Mode',
+    modeLabel:MODE_LABELS[room.mode]||room.mode,packLabel:room.pack===ACTION.PACK?'All-Time Premier League — Action Sim (Beta)':PACKS[room.pack]||'Chaos Mode',
     simulationEngine:room.simulationEngine||'classic',
     participants:managers,watching:room.spectators?.size||0,
     shownCount:room.shownCount||0,poolSize:room.initialPoolSize||0,
@@ -1449,7 +1454,14 @@ function teamsForSimulation(room){
   return [...room.managers.values()].map(m=>({id:m.id,name:m.name,assessment:room.teamAssessments.get(m.id),
     ...(room.simulationEngine==='match_beta'?{matchProfile:room.matchProfiles.get(m.id)}:{})}));
 }
-function runSelectedEngine(room){
+function runSelectedEngine(room,{official=false}={}){
+  if(room.pack===ACTION.PACK){
+    if(room.simulationEngine!=='action_beta')throw new Error('ACTION pack cannot use another simulation engine.');
+    const managers=[...room.managers.values()].map(m=>({id:m.id,name:m.name,assessment:room.teamAssessments.get(m.id),entries:freeformLineupEntries(m)}));
+    const out=ACTION.runCompetition(managers,{official});
+    if(official){room.actionFirstTrace=out.firstMatchDiagnostic;room.actionFixtureSeeds=out.fixtureSeeds;}
+    return out.simulation;
+  }
   const teams=teamsForSimulation(room);
   if(room.simulationEngine!=='match_beta')return simulateCompetition(teams);
   const out=simulateCompetition(teams,{matchFn:MATCH.simulateMatch});
@@ -1460,7 +1472,7 @@ function buildTeamAssessments(room){
   const map=new Map();
   for(const m of room.managers.values()){
     const entries=isFreeformLike(room.mode) ? freeformLineupEntries(m) : hardLineupEntries(m);
-    map.set(m.id,assessLineup(entries,room.pack));
+    map.set(m.id,room.pack===ACTION.PACK?ACTION.assess(entries):assessLineup(entries,room.pack));
   }
   return map;
 }
@@ -2075,13 +2087,23 @@ io.on('connection', socket=>{
 
   socket.on('setPack', ({pack})=>{
     const room=rooms.get(socket.data.room);const valid=pack==='chaos'||Object.prototype.hasOwnProperty.call(PACKS,pack);
-    if(!room||room.phase!=='lobby'||!socketIsHost(room,socket)||!valid)return;
-    room.pack=pack;for(const m of room.managers.values())m.ready=false;emitState(room);
+    if(!room||room.phase!=='lobby'||!socketIsHost(room,socket)||!valid && pack!==ACTION.PACK)return;
+    if(pack===ACTION.PACK&& !['freeform','blind'].includes(room.mode))room.mode='freeform';
+    const enteringAction=room.pack!==ACTION.PACK&&pack===ACTION.PACK;
+    const leavingAction=room.pack===ACTION.PACK&&pack!==ACTION.PACK;
+    if(enteringAction){room.previousEngine=room.simulationEngine;room.previousSaveToHistory=room.saveToHistory;}
+    if(leavingAction)room.simulationEngine=room.previousEngine||'match_beta';
+    room.pack=pack;
+    if(pack===ACTION.PACK){room.simulationEngine='action_beta';room.saveToHistory=false;}
+    else if(leavingAction){room.saveToHistory=room.previousSaveToHistory!==false;room.previousEngine=null;room.previousSaveToHistory=null;}
+    else if(room.simulationEngine==='action_beta'){room.simulationEngine='match_beta';room.saveToHistory=true;}
+    for(const m of room.managers.values())m.ready=false;emitState(room);
   });
 
-  socket.on('setMode', ({mode})=>{
+  socket.on('setMode', ({mode},cb)=>{
     const room=rooms.get(socket.data.room);
-    if(!room||room.phase!=='lobby'||!socketIsHost(room,socket)||!ACTIVE_MODES.has(mode))return;
+    if(!room||room.phase!=='lobby'||!socketIsHost(room,socket)||!ACTIVE_MODES.has(mode))return cb?.({ok:false,error:'Invalid game mode.'});
+    if(room.pack===ACTION.PACK&&!['freeform','blind'].includes(mode))return cb?.({ok:false,error:'ACTION Beta only supports Freeform and Blind Bid.'});
     room.mode=mode;
     for(const m of room.managers.values()){m.ready=false;if(mode!=='hard')m.formation=null;}
     emitState(room);
@@ -2097,6 +2119,7 @@ io.on('connection', socket=>{
   socket.on('setSimulationEngine', ({engine},cb)=>{
     const room=rooms.get(socket.data.room);
     if(!room||room.phase!=='lobby'||!socketIsHost(room,socket))return cb?.({ok:false,error:'Only the host can select the engine in the lobby.'});
+    if(room.pack===ACTION.PACK)return cb?.({ok:false,error:'Action Sim Beta is the required engine for this experimental pack.'});
     if(!['classic','match_beta'].includes(engine))return cb?.({ok:false,error:'Invalid simulation engine.'});
     room.simulationEngine=engine;room.saveToHistory=true;
     for(const m of room.managers.values())m.ready=false;
@@ -2106,6 +2129,7 @@ io.on('connection', socket=>{
   socket.on('setSaveToHistory', ({save},cb)=>{
     const room=rooms.get(socket.data.room);
     if(!room||room.phase!=='lobby'||!socketIsHost(room,socket))return cb?.({ok:false,error:'Only the host can change this before the draft starts.'});
+    if(room.pack===ACTION.PACK)return cb?.({ok:false,error:'Action Sim Beta never writes to permanent Records.'});
     room.saveToHistory=save!==false;cb?.({ok:true});emitState(room);
   });
 
@@ -2126,10 +2150,11 @@ io.on('connection', socket=>{
   socket.on('startDraft', (_,cb)=>{
     const room=rooms.get(socket.data.room);if(!room||!socketIsHost(room,socket))return;
     if(room.managers.size<2)return cb?.({ok:false,error:'At least 2 managers are required.'});
+    if(room.pack===ACTION.PACK&&(room.simulationEngine!=='action_beta'||!['freeform','blind'].includes(room.mode)))return cb?.({ok:false,error:'Action Sim Beta requires Freeform or Blind Bid and its own engine.'});
     if([...room.managers.values()].some(m=>!m.ready))return cb?.({ok:false,error:'Everyone must be ready.'});
     if(room.mode==='hard'&&[...room.managers.values()].some(m=>!m.formation))return cb?.({ok:false,error:'Everyone must choose a formation and be ready.'});
     for(const m of room.managers.values())resetManagerForDraft(m);
-    room.teamAssessments=null;room.matchProfiles=null;room.simulation=null;room.officialSimulation=null;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;
+    room.teamAssessments=null;room.matchProfiles=null;room.actionFirstTrace=null;room.actionFixtureSeeds=null;room.simulation=null;room.officialSimulation=null;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;
     room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;room.paused=false;room.current=null;clearInterval(room.timer);room.timer=null;
     try{room.pool=buildPool(room);}catch(e){return cb?.({ok:false,error:e.message});}
     room.initialPoolSize=room.pool.length;room.auctionIndex=0;room.shownCount=0;room.phase='draft';
@@ -2290,7 +2315,11 @@ io.on('connection', socket=>{
 
   socket.on('setTactics', ({style,creator,scorer,anchor}={},cb)=>{
     const room=rooms.get(socket.data.room),m=managerForSocket(room,socket);
-    if(!room||room.simulationEngine!=='match_beta'||room.phase!=='team_build'||!m)return cb?.({ok:false,error:'Tactical choices are not currently open.'});
+    if(!room||!['match_beta','action_beta'].includes(room.simulationEngine)||room.phase!=='team_build'||!m)return cb?.({ok:false,error:'Tactical choices are not currently open.'});
+    if(room.simulationEngine==='action_beta'){
+      if(!['balanced','possession','direct','press'].includes(style))return cb?.({ok:false,error:'Choose a valid playing style.'});
+      m.tactics={style,creator:null,scorer:null,anchor:null};m.teamReady=false;cb?.({ok:true});emitState(room);return;
+    }
     const normalized={style,creator:creator||null,scorer:scorer||null,anchor:anchor||null};
     try{
       const entries=isFreeformLike(room.mode)?freeformLineupEntries(m):hardLineupEntries(m);
@@ -2304,7 +2333,10 @@ io.on('connection', socket=>{
     if(!room||room.phase!=='team_build'||!(isFreeformLike(room.mode)||room.simulationEngine==='match_beta')||!m)return;
     if(ready&&isFreeformLike(room.mode)&&!validLineup(m))return cb?.({ok:false,error:'Choose a formation and place all 11 players before setting your team.'});
     if(ready&&room.simulationEngine==='match_beta'){try{const entries=isFreeformLike(room.mode)?freeformLineupEntries(m):hardLineupEntries(m);const assessment=assessLineup(entries,room.pack);MATCH.validateManualSelections(assessment,m.tactics||{});MATCH.prepare(assessment,m.tactics||{});}catch(e){return cb?.({ok:false,error:e.message});}}
-    m.teamReady=!!ready;cb?.({ok:true});if(allTeamsReady(room))enterReveal(room);else emitState(room);
+    if(ready&&room.pack===ACTION.PACK){try{ACTION.assess(freeformLineupEntries(m));}catch(e){return cb?.({ok:false,error:e.message});}}
+    m.teamReady=!!ready;
+    if(allTeamsReady(room)){try{enterReveal(room);}catch(e){m.teamReady=false;return cb?.({ok:false,error:'Action Sim team assessment failed: '+e.message});}}
+    else emitState(room);cb?.({ok:true});
   });
 
   socket.on('commissionPause', ({paused},cb)=>{
@@ -2343,7 +2375,7 @@ io.on('connection', socket=>{
   socket.on('commissionAbandonDraft', (_,cb)=>{
     const room=rooms.get(socket.data.room);if(!room||!['draft','team_build'].includes(room.phase)||!socketIsHost(room,socket))return;
     clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;clearInterval(room.timer);room.timer=null;room.phase='lobby';room.pool=[];room.initialPoolSize=0;room.auctionIndex=0;room.shownCount=0;room.current=null;room.paused=false;
-    room.teamAssessments=null;room.matchProfiles=null;room.simulation=null;room.officialSimulation=null;room.simulationRevealCount=0;room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;
+    room.teamAssessments=null;room.matchProfiles=null;room.actionFirstTrace=null;room.actionFixtureSeeds=null;room.simulation=null;room.officialSimulation=null;room.simulationRevealCount=0;room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;
     room.recoveryRequests?.clear();room.nominationAvailableIds=new Set();room.nominationOrder=[];room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=null;
     for(const m of room.managers.values()){resetManagerForDraft(m);m.ready=false;if(room.mode!=='hard')m.formation=null;}
     cleanupOfflineLobbySeats(room);cb?.({ok:true});emitState(room);
@@ -2353,21 +2385,27 @@ io.on('connection', socket=>{
     const room=rooms.get(socket.data.room);
     if(!room||room.phase!=='reveal'||!socketIsHost(room,socket)||!room.teamAssessments||room.simulationStarting)return;
     room.simulationStarting=true;
-    room.simulation=runSelectedEngine(room);room.officialSimulation=room.simulation;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;
-    recordSessionCompetition(room,room.simulation);room.phase='results';
-    if(room.saveToHistory===false){room.historySaveStatus='practice';room.historySaveMessage='Practice game — this official simulation will not affect permanent leaderboards.';}
-    else{room.historySaveStatus='saving';room.historySaveMessage='Saving official season to All-Time Records…';}
-    emitState(room);
-    const saveResult=await saveOfficialCompetition(room,room.simulation);
-    room.historySaveStatus=saveResult.status;room.historySaveMessage=saveResult.message;room.simulationStarting=false;
-    cb?.({ok:true,historySaveStatus:saveResult.status});emitState(room);
+    try{
+      const completed=runSelectedEngine(room,{official:true});
+      room.simulation=completed;room.officialSimulation=completed;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;
+      if(room.pack!==ACTION.PACK)recordSessionCompetition(room,room.simulation);
+      room.phase='results';
+      if(room.pack===ACTION.PACK){room.historySaveStatus='practice';room.historySaveMessage='Action Sim Beta is experimental; no permanent Records were changed.';}
+      else if(room.saveToHistory===false){room.historySaveStatus='practice';room.historySaveMessage='Practice game — this official simulation will not affect permanent leaderboards.';}
+      else{room.historySaveStatus='saving';room.historySaveMessage='Saving official season to All-Time Records…';}
+      emitState(room);
+      const saveResult=room.pack===ACTION.PACK?{status:'practice',message:room.historySaveMessage}:await saveOfficialCompetition(room,room.simulation);
+      room.historySaveStatus=saveResult.status;room.historySaveMessage=saveResult.message;room.simulationStarting=false;
+      cb?.({ok:true,historySaveStatus:saveResult.status});emitState(room);
+    }catch(e){room.simulationStarting=false;room.actionFirstTrace=null;room.actionFixtureSeeds=null;console.error('Selected simulation failed:',e);cb?.({ok:false,error:'Simulation failed without changing this room: '+e.message});emitState(room);}
   });
 
   socket.on('resimulateSeason', (_,cb)=>{
     const room=rooms.get(socket.data.room);if(!room||room.phase!=='results'||!socketIsHost(room,socket)||!room.teamAssessments||!room.officialSimulation)return;
     const total=room.simulation?.gameweeks?.length||room.simulation?.matches?.length||0;if((room.simulationRevealCount||0)<total)return cb?.({ok:false,error:'Finish revealing the current simulation first.'});
-    room.simulation=runSelectedEngine(room);room.simulationKind='exhibition';room.exhibitionNumber=(room.exhibitionNumber||0)+1;room.simulationRevealCount=0;
-    cb?.({ok:true});emitState(room);
+    try{room.simulation=runSelectedEngine(room,{official:false});room.simulationKind='exhibition';room.exhibitionNumber=(room.exhibitionNumber||0)+1;room.simulationRevealCount=0;
+      cb?.({ok:true});emitState(room);}
+    catch(e){cb?.({ok:false,error:'Re-simulation failed: '+e.message});}
   });
 
   socket.on('viewOfficialSimulation', (_,cb)=>{
@@ -2411,10 +2449,34 @@ io.on('connection', socket=>{
     cb?.({ok:true,data:file});
   });
 
+  socket.on('exportActionBetaAudit', ({code}={},cb)=>{
+    const room=rooms.get(socket.data.room),manager=managerForSocket(room,socket);
+    if(!room||!manager||room.phase!=='results'||room.pack!==ACTION.PACK||!room.officialSimulation||!room.actionFirstTrace)
+      return cb?.({ok:false,error:'No completed official Action Sim Beta season is available for export.'});
+    if(!ADMIN_CODE)return cb?.({ok:false,error:'Admin exports require the configured ADMIN_CODE.'});
+    const now=Date.now();const attempts=socket.data.actionAuditAuthAttempts||{count:0,resetAt:now+5*60*1000};
+    if(now>attempts.resetAt){attempts.count=0;attempts.resetAt=now+5*60*1000;}
+    if(attempts.count>=5)return cb?.({ok:false,error:'Too many incorrect admin code attempts.'});
+    if(typeof code!=='string'||code.length>128||!adminCodeMatches(code)){
+      attempts.count++;socket.data.actionAuditAuthAttempts=attempts;
+      return cb?.({ok:false,error:'Incorrect admin code.'});
+    }
+    attempts.count=0;socket.data.actionAuditAuthAttempts=attempts;
+    const sim=room.officialSimulation;
+    const teams=[...room.managers.values()].map(m=>({managerId:m.id,name:m.name,
+      formation:m.finalFormation,style:m.tactics?.style||'balanced',ratings:ACTION.publicAssessment(room.teamAssessments.get(m.id)),
+      lineup:freeformLineupEntries(m).map(({player,slot})=>({playerId:player.id,name:player.name,slot}))}));
+    return cb?.({ok:true,data:{schemaVersion:'action-beta-export-1',engineVersion:ACTION.VERSION,
+      room:{pack:room.pack,mode:room.mode,managerCount:teams.length},teams,
+      competition:{matches:sim.matches,gameweeks:sim.gameweeks,progressTables:sim.progressTables,table:sim.table,
+        playoffs:sim.playoffs,championId:sim.championId,seasonPlayerStats:sim.playerStats,fixtureSeeds:room.actionFixtureSeeds},
+      firstMatchDiagnostic:room.actionFirstTrace}});
+  });
+
   socket.on('playAgain', (_,cb)=>{
     const room=rooms.get(socket.data.room);if(!room||!['finished','reveal','results'].includes(room.phase)||!socketIsHost(room,socket))return;
     clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;clearInterval(room.timer);room.timer=null;room.phase='lobby';room.pool=[];room.initialPoolSize=0;room.auctionIndex=0;room.shownCount=0;room.current=null;room.paused=false;
-    room.teamAssessments=null;room.matchProfiles=null;room.simulation=null;room.officialSimulation=null;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;room.saveToHistory=true;
+    room.teamAssessments=null;room.matchProfiles=null;room.actionFirstTrace=null;room.actionFixtureSeeds=null;room.simulation=null;room.officialSimulation=null;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;room.saveToHistory=room.pack!==ACTION.PACK;
     room.recoveryRequests?.clear();room.nominationAvailableIds=new Set();room.nominationOrder=[];room.nominationCursor=-1;room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=null;
     for(const m of room.managers.values()){resetManagerForDraft(m);m.ready=false;if(room.mode!=='hard')m.formation=null;}
     cleanupOfflineLobbySeats(room);cb?.({ok:true});emitState(room);
