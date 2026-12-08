@@ -771,3 +771,7 @@ body[data-theme="immersive"] .record-averages-table .record-sticky-name .record-
 @media(max-width:370px){.spectator-person{gap:5px}.spectator-person .muted{font-size:10px}.spectator-score{gap:6px;font-size:12px}}
 /* Immersive applies an inherited dark palette after the lobby; keep spectators readable. */
 body[data-theme="immersive"] .spectator-player-pill{background:#294032;color:#e9f2e4}
+/* Action Sim Beta only — one qualitative football identity per player. */
+.action-player-profile{font-size:.79rem;color:var(--muted,#8b98a7);margin-top:3px;line-height:1.3}
+.action-match-stats{display:flex;flex-wrap:wrap;gap:7px 14px;justify-content:center;margin-top:9px;font-size:.82rem;color:var(--muted,#8b98a7)}
+.action-tactics-card select{max-width:100%}
