@@ -88,6 +88,35 @@ async function initHistoryDb(){
 }
 initHistoryDb();
 
+// Action Beta has independent schema initialization: a Beta-specific database
+// error must never disable the existing Official Records database.
+let actionDbReady=false;
+async function initActionDb(){
+ if(!await initHistoryDb())return false;
+ if(actionDbReady)return true;
+ try{
+  // Fully isolated Action Beta history; never unioned into Official Records.
+  await historyPool.query(`CREATE TABLE IF NOT EXISTS prem_draft_action_beta_competitions (
+    competition_id TEXT PRIMARY KEY,
+    completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    room_code TEXT,
+    mode TEXT NOT NULL,
+    engine_version TEXT NOT NULL,
+    rating_model_version TEXT NOT NULL,
+    participant_profile_ids JSONB NOT NULL,
+    data JSONB NOT NULL,
+    private_fixture_seeds JSONB NOT NULL DEFAULT '[]'::jsonb
+  )`);
+  await historyPool.query("ALTER TABLE prem_draft_action_beta_competitions ADD COLUMN IF NOT EXISTS private_fixture_seeds JSONB NOT NULL DEFAULT '[]'::jsonb");
+  await historyPool.query('CREATE INDEX IF NOT EXISTS prem_draft_action_beta_completed_idx ON prem_draft_action_beta_competitions (completed_at DESC)');
+  actionDbReady=true;
+  return true;
+ }catch(err){
+  console.error('Action Beta Records schema unavailable:',err.message);
+  return false;
+ }
+}
+
 function cleanRecoveryCode(code){return String(code||'').trim().toUpperCase().replace(/\s+/g,'');}
 function profilePublic(row){
   if(!row)return null;
@@ -462,6 +491,9 @@ async function adminMergeProfiles(survivorId,duplicateId){
   if(!await initHistoryDb())return {ok:false,error:'Permanent Records are not connected.'};
   survivorId=String(survivorId||'');duplicateId=String(duplicateId||'');
   if(!survivorId||!duplicateId||survivorId===duplicateId)return {ok:false,error:'Choose two different profiles.'};
+  // Beta schema is optional. Even if it cannot initialize, do not break
+  // historical Official Records administration.
+  const canMergeActionRecords=await initActionDb();
   const client=await historyPool.connect();
   try{
     await client.query('BEGIN');
@@ -469,13 +501,15 @@ async function adminMergeProfiles(survivorId,duplicateId){
     const survivor=profiles.find(p=>p.profile_id===survivorId),duplicate=profiles.find(p=>p.profile_id===duplicateId);
     if(!survivor||!duplicate){await client.query('ROLLBACK');return {ok:false,error:'One of those profiles no longer exists.'};}
     const {rows:allComps}=await client.query('SELECT competition_id,completed_at,participant_profile_ids,data FROM prem_draft_competitions FOR UPDATE');
+    const actionComps=canMergeActionRecords?(await client.query('SELECT competition_id,completed_at,participant_profile_ids,data FROM prem_draft_action_beta_competitions FOR UPDATE')).rows:[];
     const conflicts=allComps.filter(c=>{
       const ids=Array.isArray(c.participant_profile_ids)?c.participant_profile_ids:[];
       return ids.includes(survivorId)&&ids.includes(duplicateId);
     });
-    if(conflicts.length){
+    const actionConflicts=actionComps.filter(c=>Array.isArray(c.participant_profile_ids)&&c.participant_profile_ids.includes(survivorId)&&c.participant_profile_ids.includes(duplicateId));
+    if(conflicts.length||actionConflicts.length){
       await client.query('ROLLBACK');
-      return {ok:false,conflict:true,error:'These profiles appeared together in an official draft, so they cannot be merged safely.',conflicts:conflicts.slice(0,10).map(c=>({competitionId:c.competition_id,completedAt:c.completed_at}))};
+      return {ok:false,conflict:true,error:'These profiles appeared together in an official draft, so they cannot be merged safely.',conflicts:[...conflicts,...actionConflicts].slice(0,10).map(c=>({competitionId:c.competition_id,completedAt:c.completed_at}))};
     }
     const affected=allComps.filter(c=>(Array.isArray(c.participant_profile_ids)?c.participant_profile_ids:[]).includes(duplicateId));
     for(const c of affected){
@@ -484,6 +518,12 @@ async function adminMergeProfiles(survivorId,duplicateId){
       const data=replaceProfileIdDeep(c.data||{},duplicateId,survivorId);
       await client.query('UPDATE prem_draft_competitions SET participant_profile_ids=$2::jsonb,rivalry_key=$3,data=$4::jsonb WHERE competition_id=$1',
         [c.competition_id,JSON.stringify(unique),unique.join('|'),JSON.stringify(data)]);
+    }
+    for(const c of actionComps.filter(c=>Array.isArray(c.participant_profile_ids)&&c.participant_profile_ids.includes(duplicateId))){
+      const ids=[...new Set(c.participant_profile_ids.map(id=>id===duplicateId?survivorId:id))].sort();
+      const data=replaceProfileIdDeep(c.data||{},duplicateId,survivorId);
+      await client.query('UPDATE prem_draft_action_beta_competitions SET participant_profile_ids=$2::jsonb,data=$3::jsonb WHERE competition_id=$1',
+        [c.competition_id,JSON.stringify(ids),JSON.stringify(data)]);
     }
     await client.query('UPDATE prem_draft_profile_aliases SET profile_id=$1 WHERE profile_id=$2',[survivorId,duplicateId]);
     await client.query('DELETE FROM prem_draft_profiles WHERE profile_id=$1',[duplicateId]);
@@ -530,6 +570,105 @@ function historyCompetitionPayload(room,simulation){
     draftHistory:completeDraftHistory(room)
   };
 }
+// Action Beta records contain only public fixture and team statistics. Never save
+// first-fixture trace, original player overall or hidden ability attributes here.
+function actionHistoryPayload(room,simulation){
+ const managers=[...room.managers.values()],byId=new Map(managers.map(m=>[m.id,m]));
+ const profile=id=>byId.get(id)?.profileId||`guest:${room.code}:${id}`;
+ const rank=new Map((simulation.table||[]).map((row,i)=>[row.id,i+1]));
+ const participants=managers.map(m=>({profileId:profile(m.id),managerId:m.id,
+  displayName:m.name,color:m.color||null,rank:rank.get(m.id)||null,
+  formation:m.finalFormation,budget:m.budget,style:m.tactics?.style||'balanced',
+  teamRating:ACTION.publicAssessment(room.teamAssessments.get(m.id)),
+  squad:m.squad.map(publicPlayer),lineup:Array.isArray(m.lineup)?[...m.lineup]:[]}));
+ const safeMatch=m=>({homeId:m.homeId,awayId:m.awayId,homeProfileId:profile(m.homeId),awayProfileId:profile(m.awayId),
+  homeName:m.homeName,awayName:m.awayName,matchNumber:m.matchNumber||null,gameweekNumber:m.gameweekNumber||null,
+  homeGoals:m.homeGoals,awayGoals:m.awayGoals,homeScorers:m.homeScorers,awayScorers:m.awayScorers,
+  homeShots:m.homeShots,awayShots:m.awayShots,homeShotsOnTarget:m.homeShotsOnTarget,
+  awayShotsOnTarget:m.awayShotsOnTarget,homeXg:m.homeXg,awayXg:m.awayXg,
+  homePossession:m.homePossession,awayPossession:m.awayPossession,homeSaves:m.homeSaves,awaySaves:m.awaySaves,
+  playerOfMatch:m.playerOfMatch||null,matchDetails:m.matchDetails||null,
+  ...(m.penalties?{penalties:m.penalties}:{})});
+ return {schemaVersion:'action-beta-history-1',engineVersion:ACTION.VERSION,
+  ratingModelVersion:'action-team-v1.3.1',homeDelta:ACTION.HOME_DELTA,
+  simulationEngine:'action_beta',participants,championProfileId:profile(simulation.championId),
+  finalTable:(simulation.table||[]).map((r,i)=>({...r,profileId:profile(r.id),rank:i+1})),
+  matches:(simulation.matches||[]).map(safeMatch),playoffs:(simulation.playoffs||[]).map(safeMatch),
+  playerStats:(simulation.playerStats||[]).map(x=>({...x,profileId:profile(x.managerId)})),
+  draftHistory:completeDraftHistory(room)};
+}
+async function saveActionCompetition(room,simulation){
+ if(room.pack!==ACTION.PACK||room.simulationEngine!=='action_beta')throw Error('Invalid Action Beta save');
+ if(!await initActionDb())return {status:'unavailable',message:'Action Sim Beta Records are not connected.'};
+ const id=room.officialCompetitionId||(room.officialCompetitionId=newCompetitionId());
+ const payload=actionHistoryPayload(room,simulation),ids=payload.participants.map(x=>x.profileId).sort();
+ try{
+  await historyPool.query(`INSERT INTO prem_draft_action_beta_competitions
+   (competition_id,room_code,mode,engine_version,rating_model_version,participant_profile_ids,data,private_fixture_seeds)
+   VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb) ON CONFLICT (competition_id) DO NOTHING`,
+   [id,room.code,room.mode,ACTION.VERSION,'action-team-v1.3.1',JSON.stringify(ids),JSON.stringify(payload),JSON.stringify(room.actionFixtureSeeds||[])]);
+  return {status:'saved',message:'Action season saved to separate Action Sim Beta Records (not Official Records).'};
+ }catch(e){console.error('Action Beta history save failed:',e.message);return {status:'error',message:'The season finished, but Action Beta history could not be saved.'};}
+}
+async function actionHistoryOverview(){
+ if(!await initActionDb())return null;
+ const [profiles,records]=await Promise.all([
+  historyPool.query('SELECT profile_id,default_name FROM prem_draft_profiles'),
+  historyPool.query('SELECT competition_id,completed_at,mode,engine_version,data FROM prem_draft_action_beta_competitions ORDER BY completed_at DESC')]);
+ const names=new Map(profiles.rows.map(x=>[x.profile_id,x.default_name]));
+ const managers=new Map(),players=new Map(),versus=new Map(),drafts=[];
+ for(const rec of records.rows){
+  const d=rec.data||{},p=d.participants||[];
+  const nameFor=id=>names.get(id)||p.find(x=>x.profileId===id)?.displayName||'Manager';
+  drafts.push({competitionId:rec.competition_id,completedAt:rec.completed_at,mode:rec.mode,
+   champion:nameFor(d.championProfileId),participants:p.map(x=>({profileId:x.profileId,name:nameFor(x.profileId),rank:x.rank})),
+   managerCount:p.length,matchCount:(d.matches||[]).length,engineVersion:rec.engine_version});
+  for(const entry of p){
+   const key=entry.profileId,row=managers.get(key)||{profileId:key,name:nameFor(key),drafts:0,titles:0,
+    p:0,w:0,d:0,l:0,gf:0,ga:0,pts:0};
+   row.drafts++;if(key===d.championProfileId)row.titles++;
+   managers.set(key,row);
+  }
+  for(const match of d.matches||[]){
+   const h=managers.get(match.homeProfileId),a=managers.get(match.awayProfileId);
+   if(!h||!a)continue;
+   h.p++;a.p++;h.gf+=match.homeGoals;h.ga+=match.awayGoals;a.gf+=match.awayGoals;a.ga+=match.homeGoals;
+   if(match.homeGoals>match.awayGoals){h.w++;a.l++;h.pts+=3;}
+   else if(match.homeGoals<match.awayGoals){a.w++;h.l++;a.pts+=3;}
+   else{h.d++;a.d++;h.pts++;a.pts++;}
+   const key=[match.homeProfileId,match.awayProfileId].sort().join('|');
+   const head=versus.get(key)||{one:[match.homeProfileId,match.awayProfileId].sort()[0],two:[match.homeProfileId,match.awayProfileId].sort()[1],meetings:0,oneWins:0,twoWins:0,draws:0,oneGoals:0,twoGoals:0};
+   head.meetings++;
+   const firstHome=head.one===match.homeProfileId;head.oneGoals+=firstHome?match.homeGoals:match.awayGoals;
+   head.twoGoals+=firstHome?match.awayGoals:match.homeGoals;
+   if(match.homeGoals===match.awayGoals)head.draws++;
+   else if((firstHome?match.homeGoals>match.awayGoals:match.awayGoals>match.homeGoals))head.oneWins++;else head.twoWins++;
+   versus.set(key,head);
+  }
+  for(const st of d.playerStats||[]){
+   const key=String(st.playerId);const row=players.get(key)||{playerId:st.playerId,name:st.player,
+    apps:0,goals:0,assists:0,shots:0,xg:0,passes:0,completed:0,tackles:0,interceptions:0,saves:0};
+   for(const field of ['apps','goals','assists','shots','xg','passes','completed','tackles','interceptions','saves'])row[field]+=Number(st[field])||0;
+   players.set(key,row);
+  }
+ }
+ const table=[...managers.values()].map(x=>({...x,ppg:x.p?x.pts/x.p:0,
+  winPercentage:x.p?100*x.w/x.p:0,titlePercentage:x.drafts?100*x.titles/x.drafts:0,
+  goalsForPerGame:x.p?x.gf/x.p:0,goalsAgainstPerGame:x.p?x.ga/x.p:0})).sort((a,b)=>b.ppg-a.ppg||b.titles-a.titles);
+ const footballers=[...players.values()].map(p=>({...p,passAccuracy:p.passes?100*p.completed/p.passes:0}))
+  .sort((a,b)=>b.goals-a.goals||b.assists-a.assists);
+ return {table,footballers,h2h:[...versus.values()].map(x=>({...x,oneName:names.get(x.one)||managers.get(x.one)?.name||'Manager',twoName:names.get(x.two)||managers.get(x.two)?.name||'Manager'})),
+  drafts,profiles:table.map(x=>({profileId:x.profileId,name:x.name})),matchingDrafts:drafts.length};
+}
+async function actionHistoryDetail(id){
+ if(!await initActionDb())return null;
+ const {rows}=await historyPool.query(`SELECT competition_id,completed_at,mode,engine_version,rating_model_version,data
+  FROM prem_draft_action_beta_competitions WHERE competition_id=$1`,[String(id||'').slice(0,80)]);
+ const r=rows[0];if(!r)return null;
+ return {competitionId:r.competition_id,completedAt:r.completed_at,mode:r.mode,
+  engineVersion:r.engine_version,ratingModelVersion:r.rating_model_version,data:r.data};
+}
+
 async function saveOfficialCompetition(room,simulation){
   if(room.pack===ACTION.PACK)return {status:'practice',message:'Action Sim Beta is excluded from permanent Records.'};
   if(room.saveToHistory===false)return {status:'practice',message:'Practice game — this official simulation was not saved to All-Time Records.'};
@@ -948,7 +1087,7 @@ function roomPublic(room,viewerId){
     actionBeta:room.pack===ACTION.PACK,
     teamRatings,
     teamRanking,
-    simulation: room.phase==='results' ? publicSimulation(room.simulation,room.simulationEngine) : null,
+    simulation: room.phase==='results' ? publicSimulation(room.simulation,room.simulationEngine,room.simulationRevealCount||0) : null,
     simulationRevealCount: room.phase==='results' ? (room.simulationRevealCount||0) : 0,
     simulationKind:room.simulationKind||'official',
     exhibitionNumber:room.exhibitionNumber||0,
@@ -966,8 +1105,19 @@ function roomPublic(room,viewerId){
     poolSize: room.initialPoolSize || room.pool.length
   };
 }
-function publicSimulation(sim,engine){
-  if(!sim||engine!=='match_beta')return sim;
+function publicSimulation(sim,engine,revealCount=Infinity){
+  if(!sim)return sim;
+  if(engine==='action_beta'){
+    // Hide unrevealed Action Sim fixtures and season outcomes from ordinary sockets.
+    const total=sim.gameweeks?.length||0,shown=Math.min(total,Math.max(0,revealCount));
+    if(shown>=total)return sim;
+    const visible=(sim.gameweeks||[]).slice(0,shown).flatMap(g=>g.matches||[]);
+    return {...sim,matches:visible,
+      gameweeks:(sim.gameweeks||[]).map((g,i)=>i<shown?g:{number:g.number,byeIds:g.byeIds,matches:[]}),
+      progressTables:(sim.progressTables||[]).slice(0,shown),
+      table:[],championId:null,playoffs:[],playerStats:[],leaderboards:{},teamOfSeason:null};
+  }
+  if(engine!=='match_beta')return sim;
   // The audit-only replay seed and internal xG/chance calculations must never
   // leave the server in ordinary room state, including nested gameweek games.
   const safeMatch=({matchSeed,betaAudit,...publicMatch})=>publicMatch;
@@ -1457,7 +1607,7 @@ function teamsForSimulation(room){
 function runSelectedEngine(room,{official=false}={}){
   if(room.pack===ACTION.PACK){
     if(room.simulationEngine!=='action_beta')throw new Error('ACTION pack cannot use another simulation engine.');
-    const managers=[...room.managers.values()].map(m=>({id:m.id,name:m.name,assessment:room.teamAssessments.get(m.id),entries:freeformLineupEntries(m)}));
+    const managers=[...room.managers.values()].map(m=>({id:m.id,name:m.name,assessment:room.teamAssessments.get(m.id),entries:freeformLineupEntries(m),tactics:m.tactics}));
     const out=ACTION.runCompetition(managers,{official});
     if(official){room.actionFirstTrace=out.firstMatchDiagnostic;room.actionFixtureSeeds=out.fixtureSeeds;}
     return out.simulation;
@@ -1929,6 +2079,14 @@ io.on('connection', socket=>{
   socket.on('profileRename', async ({code,name},cb)=>{
     try{const row=await renamePermanentProfile(code,name);if(!row)return cb?.({ok:false,error:'Profile code not found.'});cb?.({ok:true,profile:profilePublic(row)});}catch{cb?.({ok:false,error:'Could not update the manager name.'});}
   });
+  socket.on('actionRecordsOverview',async (_,cb)=>{
+    try{const payload=await actionHistoryOverview();if(!payload)return cb?.({ok:false,error:'Action Sim Beta Records are not connected.'});cb?.({ok:true,...payload});}
+    catch(err){console.error('Action records overview error:',err.message);cb?.({ok:false,error:'Could not load Action Beta history.'});}
+  });
+  socket.on('actionRecordsCompetition',async ({competitionId}={},cb)=>{
+    try{const data=await actionHistoryDetail(competitionId);if(!data)return cb?.({ok:false,error:'Action competition not found.'});cb?.({ok:true,competition:data});}
+    catch(err){console.error('Action records detail error:',err.message);cb?.({ok:false,error:'Could not open Action competition.'});}
+  });
   socket.on('recordsSummary', async (_,cb)=>{
     try{const payload=await recordsSummaryPayload();if(!payload)return cb?.({ok:false,error:'Permanent Records are not configured yet.'});cb?.({ok:true,...payload,modeLabels:MODE_LABELS,packLabels:{...PACKS,chaos:'Chaos Mode'},recordsConnected:!!historyDbReady,adminConfigured:!!ADMIN_CODE});}catch(err){console.error('Records summary error:',err.message);cb?.({ok:false,error:'Could not load All-Time Records.'});}
   });
@@ -2317,7 +2475,7 @@ io.on('connection', socket=>{
     const room=rooms.get(socket.data.room),m=managerForSocket(room,socket);
     if(!room||!['match_beta','action_beta'].includes(room.simulationEngine)||room.phase!=='team_build'||!m)return cb?.({ok:false,error:'Tactical choices are not currently open.'});
     if(room.simulationEngine==='action_beta'){
-      if(!['balanced','possession','direct','press'].includes(style))return cb?.({ok:false,error:'Choose a valid playing style.'});
+      if(!['balanced','possession','direct','high-press','counter'].includes(style))return cb?.({ok:false,error:'Choose a valid playing style.'});
       m.tactics={style,creator:null,scorer:null,anchor:null};m.teamReady=false;cb?.({ok:true});emitState(room);return;
     }
     const normalized={style,creator:creator||null,scorer:scorer||null,anchor:anchor||null};
@@ -2390,11 +2548,11 @@ io.on('connection', socket=>{
       room.simulation=completed;room.officialSimulation=completed;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;
       if(room.pack!==ACTION.PACK)recordSessionCompetition(room,room.simulation);
       room.phase='results';
-      if(room.pack===ACTION.PACK){room.historySaveStatus='practice';room.historySaveMessage='Action Sim Beta is experimental; no permanent Records were changed.';}
+      if(room.pack===ACTION.PACK){room.historySaveStatus='saving';room.historySaveMessage='Saving to separate Action Sim Beta Records…';}
       else if(room.saveToHistory===false){room.historySaveStatus='practice';room.historySaveMessage='Practice game — this official simulation will not affect permanent leaderboards.';}
       else{room.historySaveStatus='saving';room.historySaveMessage='Saving official season to All-Time Records…';}
       emitState(room);
-      const saveResult=room.pack===ACTION.PACK?{status:'practice',message:room.historySaveMessage}:await saveOfficialCompetition(room,room.simulation);
+      const saveResult=room.pack===ACTION.PACK?await saveActionCompetition(room,room.simulation):await saveOfficialCompetition(room,room.simulation);
       room.historySaveStatus=saveResult.status;room.historySaveMessage=saveResult.message;room.simulationStarting=false;
       cb?.({ok:true,historySaveStatus:saveResult.status});emitState(room);
     }catch(e){room.simulationStarting=false;room.actionFirstTrace=null;room.actionFixtureSeeds=null;console.error('Selected simulation failed:',e);cb?.({ok:false,error:'Simulation failed without changing this room: '+e.message});emitState(room);}
