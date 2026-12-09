@@ -19,9 +19,10 @@ for(const p of attributes){
  if(!p.player_profile||typeof p.player_profile!=='string')throw Error('Missing Action player profile');
  for(const k of p.position==='GK'?GK_FIELD:FIELD)if(!Number.isFinite(p[k])||p[k]<0||p[k]>100)throw Error('Bad Action private attribute '+p.id+':'+k);
 }
-// The proposed .002 modifier is staging-gated. Default neutral until paired-venue
-// calibration is explicitly approved. Never applies to MATCH or Classic.
-const HOME_DELTA=process.env.ACTION_HOME_DELTA==='0.002'?.002:0;
+// Owner-approved home advantage: +0.002 home / -0.002 away percentage-point
+// change to applicable Action resolutions. Classic and MATCH are unaffected.
+// Set ACTION_HOME_DELTA=0 to disable for staging or immediate rollback.
+const HOME_DELTA=process.env.ACTION_HOME_DELTA==='0'?0:0.002;
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const aggregateFields=['passes','completed','received','assists','goals','shots','onTarget','xg','carries',
  'takeons','takeonWins','tackles','interceptions','blocks','clearances','recoveries','saves','fouls','yellows',
@@ -75,7 +76,9 @@ function match(h,a,{seed=randomSeed(),fullTrace=false,knockout=false,neutral=fal
  const events=[...r.goals].sort((x,y)=>(x.exactMinute??x.minute)-(y.exactMinute??y.minute)).map(g=>({minute:g.minute,exactMinute:g.exactMinute,side:g.team,
   scorer:g.scorer,scorerId:g.scorerId,assist:g.assist||null,assistId:g.assistId??null,kind:g.kind}));
  const potm=r.playerOfMatch?{player:r.playerOfMatch.name,team:r.playerOfMatch.team===0?h.name:a.name,
-  managerId:r.playerOfMatch.team===0?h.id:a.id,rating:r.playerOfMatch.rating,slot:r.playerOfMatch.slot}:null;
+  managerId:r.playerOfMatch.team===0?h.id:a.id,
+  playerId:(r.stats[r.playerOfMatch.team]?.individual||[]).find(p=>p.name===r.playerOfMatch.name&&p.slot===r.playerOfMatch.slot)?.id??null,
+  rating:r.playerOfMatch.rating,slot:r.playerOfMatch.slot}:null;
  const output={homeId:h.id,awayId:a.id,homeName:h.name,awayName:a.name,
   homeGoals:r.score[0],awayGoals:r.score[1],homeScorers:goalsHome,awayScorers:goalsAway,
   homeShots:hs.shots,awayShots:as.shots,homeShotsOnTarget:hs.onTarget,awayShotsOnTarget:as.onTarget,
@@ -134,7 +137,8 @@ function runCompetition(managers,{official=true}={}){
  schedule.leaderboards={goals:[...playerStats].sort((a,b)=>b.goals-a.goals).slice(0,10),
   assists:[...playerStats].sort((a,b)=>b.assists-a.assists).slice(0,10),
   shots:[...playerStats].sort((a,b)=>b.shots-a.shots).slice(0,10),
-  saves:[...playerStats].sort((a,b)=>b.saves-a.saves).slice(0,10)};
+  saves:[...playerStats].filter(p=>p.deployedSlot==='GK').sort((a,b)=>b.saves-a.saves).slice(0,10),
+  rating:[...playerStats].sort((a,b)=>b.avgRating-a.avgRating).slice(0,10)};
  schedule.teamOfSeason=null;schedule.actionVersion=VERSION;schedule.homeDelta=HOME_DELTA;
  return {simulation:schedule,firstMatchDiagnostic:first,fixtureSeeds};
 }
