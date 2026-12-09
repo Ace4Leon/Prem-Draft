@@ -1834,8 +1834,8 @@ function scheduleFor(teams){
     for(let i=out.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[out[i],out[j]]=[out[j],out[i]];}
     return out;
   };
-  const setsByManagers={2:9,3:5,4:3,5:2,6:2};
-  const homeAwaySets=setsByManagers[teams.length]||1;
+  const {homeAwayCycles}=require('./balancedSeason');
+  const homeAwaySets=homeAwayCycles(teams.length);
   const gameweeks=[];
   let gw=1;
   const makeLeg=(ordered)=>{
@@ -2025,7 +2025,7 @@ function leaderboards(playerStats){
   };
 }
 
-function simulateCompetition(teamInputs,{matchFn=simulateMatch}={}){
+function simulateCompetition(teamInputs,{matchFn=simulateMatch,skipPlayerStats=false}={}){
   const teams=teamInputs.map(t=>({...t,assessment:t.assessment}));
   const schedule=scheduleFor(teams);
   const matches=[];
@@ -2057,8 +2057,8 @@ function simulateCompetition(teamInputs,{matchFn=simulateMatch}={}){
     }
     championId=pool[0]?.id||championId;
   }
-  const playerStats=aggregatePlayerStats(teams,matches);
-  return {matches,gameweeks,progressTables,table,playoffs,championId,playerStats,leaderboards:leaderboards(playerStats),teamOfSeason:teamOfSeason(playerStats)};
+  const playerStats=skipPlayerStats?[]:aggregatePlayerStats(teams,matches);
+  return {matches,gameweeks,progressTables,table,playoffs,championId,playerStats,leaderboards:skipPlayerStats?{}:leaderboards(playerStats),teamOfSeason:skipPlayerStats?null:teamOfSeason(playerStats)};
 }
 
 module.exports={qualityFor,getProfile,positionalFit,assessLineup,publicAssessment,simulateCompetition,performanceRatings,playerOfMatch};
