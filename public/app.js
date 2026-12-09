@@ -10,6 +10,7 @@ let selectedLineupSlot=null;
 let resultsTab='season';
 let statsMetric='goals';
 let postSimView='results';
+let actionTeamStatPeriod='total'; // Action-only team review: total / per game
 let reviewManagerId=null;
 let nominationSearch='';
 let nominationPosition='ALL';
@@ -892,7 +893,7 @@ function actionRecordsScreen(){
     playoff=(d.playoffs||[]).length?`<div class="card"><h2>Title tiebreak</h2>${d.playoffs.map(m=>matchHtml(m,'Tiebreak')).join('')}</div>`:'';
    const teams=`<div class="card"><h2>Teams and playing styles</h2>${participants.map(p=>`<div class="action-history-team"><b>${esc(p.displayName)}</b> · ${esc(p.formation||'XI')} · ${esc(actionStyleName(p.style))}<div>${['overall','attack','midfield','defence'].map(k=>`${esc(k)} ${p.teamRating?.[k]??'—'}`).join(' · ')}</div></div>`).join('')}</div>`;
    const players=[...(d.playerStats||[])].sort((a,b)=>b.goals-a.goals||b.assists-a.assists).slice(0,30);
-   body=`<div class="card"><h2>🏆 ${esc(champion?.displayName||'Action Sim season')}</h2><p class="muted">${esc(adminDate(open.completedAt))} · ${esc(open.mode)} · ${esc(open.engineVersion||'')}</p><p class="muted small">Separate Action Sim Beta history · ${d.matches?.length||0} league fixtures</p></div><div class="card"><h2>Final standings</h2>${standingsHtml(d.finalTable||[])}</div>${teams}${playoff}<div class="card"><h2>Full match history</h2>${(d.matches||[]).map(m=>matchHtml(m,`Gameweek ${m.gameweekNumber||'—'}`)).join('')}</div><div class="card"><h2>Player statistics</h2><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Goals</th><th>Assists</th><th>Shots</th><th>Avg</th></tr></thead><tbody>${players.map(p=>`<tr><td>${esc(p.player)}</td><td>${p.goals||0}</td><td>${p.assists||0}</td><td>${p.shots||0}</td><td>${Number(p.avgRating||0).toFixed(2)}</td></tr>`).join('')}</tbody></table></div></div>`;
+   body=`<div class="card"><h2>🏆 ${esc(champion?.displayName||'Action Sim season')}</h2><p class="muted">${esc(adminDate(open.completedAt))} · ${esc(open.mode)} · ${esc(open.engineVersion||'')}</p><p class="muted small">Separate Action Sim Beta history · ${d.matches?.length||0} league fixtures</p></div><div class="card"><h2>Final standings</h2>${standingsHtml(d.finalTable||[])}</div>${teams}${playoff}<div class="card"><h2>Full match history</h2>${gameweekResultsHtml(d.matches||[])}</div><div class="card"><h2>Player statistics</h2><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Goals</th><th>Assists</th><th>Saves (GK)</th><th>Avg rating</th></tr></thead><tbody>${players.map(p=>`<tr><td>${esc(p.player)}</td><td>${p.goals||0}</td><td>${p.assists||0}</td><td>${p.deployedSlot==='GK'?p.saves||0:'—'}</td><td>${Number(p.avgRating||0).toFixed(2)}</td></tr>`).join('')}</tbody></table></div></div>`;
   }
   body=`<button class="secondary" id="backActionHistory">← Back to Action Records</button>${body}`;
  }else if(!actionRecordsData)body='<div class="card">Loading Action Beta Records…</div>';
@@ -1388,9 +1389,21 @@ function teamPerformanceTableHtml(m,playerStats,matches){
 }
 function teamReviewHtml(managers,playerStats,selectedId,historical=false,matches=[]){
   if(isActionBeta()&&!historical){
+    if(!managers?.length)return '<div class="card muted">No teams available.</div>';
     const chosen=managers.find(m=>String(m.id)===String(selectedId))||managers[0];
-    const rows=(playerStats||[]).filter(p=>p.managerId===chosen.id);
-    return `<div class="card"><h2>Action Sim · Player statistics</h2><div class="team-review-switch">${managers.map(m=>`<button class="result-tab ${m.id===chosen.id?'active':''}" data-team-review="${esc(m.id)}">${esc(m.name)}</button>`).join('')}</div><h3>${esc(chosen.name)}</h3>${ratingPanelHtml(state.teamRatings?.[chosen.id])}<div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Pos</th><th>Apps</th><th>G</th><th>Shots</th><th>xG</th><th>Passes</th><th>Accuracy</th><th>Carries</th><th>Take-ons</th><th>Regains</th><th>Saves</th></tr></thead><tbody>${rows.map(p=>`<tr><td>${esc(p.player)}</td><td>${esc(p.deployedSlot)}</td><td>${p.apps}</td><td>${p.goals}</td><td>${p.shots}</td><td>${Number(p.xg).toFixed(2)}</td><td>${p.completed}/${p.passes}</td><td>${p.passAccuracy===null?'—':p.passAccuracy+'%'}</td><td>${p.carries}</td><td>${p.takeonWins}/${p.takeons}</td><td>${p.regains}</td><td>${p.saves}</td></tr>`).join('')}</tbody></table></div></div>`;
+    const rows=(playerStats||[]).filter(p=>String(p.managerId)===String(chosen.id));
+    const perGame=actionTeamStatPeriod==='perGame';
+    const count=(p,key,decimals=0)=>{
+      const value=Number(p[key])||0;
+      return perGame?(p.apps?+(value/p.apps).toFixed(decimals||2):0).toFixed(decimals||2):decimals?value.toFixed(decimals):String(value);
+    };
+    const fraction=(p,success,attempts)=>`${count(p,success)}/${count(p,attempts)}`;
+    const cell=(label,value,cls='')=>`<td data-label="${label}" class="${cls}">${value}</td>`;
+    return `<div class="card action-team-review"><h2>Team performance</h2><div class="team-review-switch">${managers.map(m=>`<button class="result-tab ${m.id===chosen.id?'active':''}" data-team-review="${esc(m.id)}">${esc(m.name)}</button>`).join('')}</div>
+      <div class="action-team-header"><div><h3>${esc(chosen.name)}</h3><div class="muted small">${rows[0]?.apps||0} league matches · ${esc(chosen.finalFormation||chosen.formation||'XI')}</div></div>
+      <div class="action-period-toggle" role="group" aria-label="Team statistics period"><button type="button" class="result-tab ${!perGame?'active':''}" data-action-period="total">Season totals</button><button type="button" class="result-tab ${perGame?'active':''}" data-action-period="perGame">Per game</button></div></div>
+      ${ratingPanelHtml(state.teamRatings?.[chosen.id])}
+      <div class="table-wrap action-team-table-wrap"><table class="player-stats-table action-team-table"><thead><tr><th>Player</th><th>Pos</th><th>Apps</th><th>G</th><th>A</th><th>Shots</th><th>xG</th><th>Passes</th><th>Take-ons</th><th>Recoveries</th><th>Saves</th><th>Avg rating</th></tr></thead><tbody>${rows.map(p=>`<tr>${cell('Player',`<b>${esc(p.player)}</b>`,'action-player-name')}${cell('Pos',esc(p.deployedSlot||'—'))}${cell('Apps',p.apps||0)}${cell('Goals',count(p,'goals'))}${cell('Assists',count(p,'assists'))}${cell('Shots',count(p,'shots'))}${cell('xG',count(p,'xg',2))}${cell('Passes',fraction(p,'completed','passes'))}${cell('Take-ons',fraction(p,'takeonWins','takeons'))}${cell('Recoveries',count(p,'recoveries'))}${cell('Saves',p.deployedSlot==='GK'?count(p,'saves'):'—')}${cell('Avg rating',Number(p.avgRating||0).toFixed(2),'action-rating')}</tr>`).join('')}</tbody></table></div><p class="muted small action-stats-note">Passes = completed/attempted · Take-ons = won/attempted. Per-game values are averages per appearance; match rating is always a season average.</p></div>`;
   }
   if(!managers?.length)return '<div class="card muted">No saved teams available.</div>';
   const chosen=managers.find(m=>reviewManagerKey(m)===String(selectedId||''))||managers[0];
@@ -1463,15 +1476,27 @@ function gameweekResultsHtml(matches,gameweeks=null){
 
 function actionMatchDetailsHtml(m){
  const d=m?.matchDetails;if(!d)return '';
- const home=d.teams?.[0]||{},away=d.teams?.[1]||{},safe=n=>Number(n)||0;
- const cols=[['Shots','shots'],['Shots on target','onTarget'],['xG','xg'],['Possession','possession'],
-  ['Passes','passes'],['Completed passes','completed'],['Take-ons won','takeonWins'],['Tackles','tackles'],
-  ['Interceptions','interceptions'],['Corners','corners'],['Fouls','fouls'],['Offsides','offsides'],
-  ['Penalties','penalties'],['Yellow cards','yellows'],['Red cards','reds'],['Saves','saves']];
+ const home=d.teams?.[0]||{},away=d.teams?.[1]||{};
+ const safe=n=>Number(n)||0;
+ const num=(team,key)=>safe(team[key]).toLocaleString('en-GB');
+ const pairs=[
+   ['Shots','shots'],['On target','onTarget'],['xG','xg'],['Possession','possession'],
+   ['Passes','completed','passes'],['Take-ons','takeonWins','takeons'],
+   ['Interceptions','interceptions'],['Ball recoveries','recoveries'],['Corners','corners'],
+   ['Fouls','fouls'],['Offsides','offsides'],['Penalties','penalties'],['Yellow cards','yellows'],['Saves','saves']
+ ];
+ const val=(team,[label,key,attempted])=>attempted?`${num(team,key)}/${num(team,attempted)}`:key==='xg'?safe(team[key]).toFixed(2):key==='possession'?`${safe(team[key]).toFixed(1)}%`:num(team,key);
+ const groups=[{name:m.homeName,id:d.homeId},{name:m.awayName,id:d.awayId}];
+ const playerTable=team=>{
+   const rows=(d.players||[]).filter(p=>String(p.managerId)===String(team.id))
+     .sort((a,b)=>(a.deployedSlot==='GK'?-1:b.deployedSlot==='GK'?1:0)||String(a.deployedSlot).localeCompare(String(b.deployedSlot)));
+   if(!rows.length)return '<p class="muted small">Player statistics unavailable for this team.</p>';
+   return `<div class="table-wrap"><table class="player-stats-table action-match-player-table"><thead><tr><th>Player</th><th>Pos</th><th>G</th><th>A</th><th>Passes</th><th>Shots</th><th>Saves</th><th>Rating</th></tr></thead><tbody>${rows.map(p=>`<tr><td><b>${esc(p.player)}</b></td><td>${esc(p.deployedSlot||'—')}</td><td>${safe(p.goals)}</td><td>${safe(p.assists)}</td><td>${safe(p.completed)}/${safe(p.passes)}</td><td>${safe(p.shots)}</td><td>${p.deployedSlot==='GK'?safe(p.saves):'—'}</td><td><b>${Number(p.matchRating||0).toFixed(1)}</b></td></tr>`).join('')}</tbody></table></div>`;
+ };
  return `<details class="action-match-details"><summary>Match Details · full statistics</summary>
  <div class="action-goal-events"><b>Goals and assists</b>${(d.goals||[]).length?(d.goals||[]).map(g=>`<div>${esc(String(g.minute))}' · ${esc(g.side===0?m.homeName:m.awayName)} · <b>${esc(g.scorer)}</b>${g.assist?` (assist: ${esc(g.assist)})`:''}</div>`).join(''):'<div class="muted">No goals</div>'}</div>
- <div class="table-wrap"><table class="action-detail-table"><thead><tr><th>${esc(m.homeName)}</th><th>Match statistic</th><th>${esc(m.awayName)}</th></tr></thead><tbody>${cols.map(([label,key])=>`<tr><td>${key==='xg'?safe(home[key]).toFixed(2):safe(home[key])}</td><td>${label}</td><td>${key==='xg'?safe(away[key]).toFixed(2):safe(away[key])}</td></tr>`).join('')}</tbody></table></div>
- <details class="action-player-detail"><summary>Individual match statistics</summary><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>G</th><th>A</th><th>Passes</th><th>Shots</th><th>Tackles</th><th>Rating</th></tr></thead><tbody>${(d.players||[]).map(p=>`<tr><td>${esc(p.player)}</td><td>${p.goals||0}</td><td>${p.assists||0}</td><td>${p.completed||0}/${p.passes||0}</td><td>${p.shots||0}</td><td>${p.tackles||0}</td><td>${Number(p.matchRating||0).toFixed(1)}</td></tr>`).join('')}</tbody></table></div></details>
+ <div class="table-wrap"><table class="action-detail-table"><thead><tr><th>${esc(m.homeName)}</th><th>Match statistic</th><th>${esc(m.awayName)}</th></tr></thead><tbody>${pairs.map(row=>`<tr><td>${val(home,row)}</td><td>${row[2]?`${row[0]} <small class="action-stat-label">${row[0]==='Passes'?'completed':'won'} / attempted</small>`:row[0]}</td><td>${val(away,row)}</td></tr>`).join('')}</tbody></table></div>
+ <details class="action-player-detail"><summary>Individual match statistics</summary><div class="action-individual-teams">${groups.map(team=>`<section class="action-individual-team"><h4>${esc(team.name)}</h4>${playerTable(team)}</section>`).join('')}</div></details>
  </details>`;
 }
 function matchHtml(m,label='League match'){
@@ -1493,9 +1518,16 @@ function wireResultTabs(){
   document.querySelectorAll('[data-result-tab]').forEach(b=>b.onclick=()=>{resultsTab=b.dataset.resultTab;results()});
 }
 function leaderboardHtml(metric){
-  if(isActionBeta()){const labels={goals:'Goals',assists:'Assists',shots:'Shots',passes:'Completed passes',saves:'Saves'};
-    if(!labels[metric])metric='goals';const rows=state.simulation?.leaderboards?.[metric]||[];
-    return `<div class="stat-switch">${Object.entries(labels).map(([k,v])=>`<button class="stat-chip ${metric===k?'active':''}" data-stat="${k}">${v}</button>`).join('')}</div><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Manager</th><th>Pos</th><th>${labels[metric]}</th></tr></thead><tbody>${rows.map(p=>`<tr><td>${esc(p.player)}</td><td>${esc(p.managerName)}</td><td>${esc(p.deployedSlot)}</td><td>${metric==='passes'?p.completed+'/'+p.passes:p[metric]}</td></tr>`).join('')}</tbody></table></div>`;}
+  if(isActionBeta()){
+    const labels={goals:'Goals',assists:'Assists',saves:'Saves',rating:'Avg match rating'};
+    if(!labels[metric])metric='goals';
+    let rows=[...(state.simulation?.playerStats||[])];
+    if(metric==='saves')rows=rows.filter(p=>p.deployedSlot==='GK');
+    const sortKey=metric==='rating'?'avgRating':metric;
+    rows.sort((a,b)=>(Number(b[sortKey])||0)-(Number(a[sortKey])||0)|| (Number(b.avgRating)||0)-(Number(a.avgRating)||0)||String(a.player).localeCompare(String(b.player)));
+    rows=rows.slice(0,10);
+    return `<div class="stat-switch">${Object.entries(labels).map(([k,v])=>`<button class="stat-chip ${metric===k?'active':''}" data-stat="${k}">${v}</button>`).join('')}</div><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>#</th><th>Player</th><th>Manager</th><th>Pos</th><th>${labels[metric]}</th></tr></thead><tbody>${rows.map((p,i)=>`<tr><td>${i+1}</td><td><b>${esc(p.player)}</b></td><td>${esc(p.managerName)}</td><td>${esc(p.deployedSlot)}</td><td><b>${metric==='rating'?Number(p.avgRating||0).toFixed(2):Number(p[metric])||0}</b></td></tr>`).join('')}</tbody></table></div>`;
+  }
   const rows=state.simulation?.leaderboards?.[metric]||[];
   const labels={goals:'Goals',assists:'Assists',saves:'Saves',rating:'Avg rating'};
   const value=p=>metric==='rating'?Number(p.avgRating||0).toFixed(2):(p[metric]??0);
@@ -1526,6 +1558,7 @@ function permanentHistoryStatusHtml(){
   return `<div class="card ${cls}"><b>${title}</b><div class="muted small">${esc(state.historySaveMessage||'')}</div></div>`;
 }
 function fullResults(){
+  const draftHistoryPanel=isActionBeta()?`<details class="action-draft-archive"><summary>Draft history</summary>${draftHistoryHtml()}</details>`:draftHistoryHtml();
   const host=state.hostId===meId,sim=state.simulation;
   const champion=state.managers.find(m=>m.id===sim.championId);
   const exhibition=state.simulationKind==='exhibition';
@@ -1534,9 +1567,9 @@ function fullResults(){
   const playoffs=(sim.playoffs||[]).length?`<div class="card"><h2>Title tiebreak</h2><p class="muted small">The league tiebreakers could not separate the leaders, so the title was decided on the pitch.</p>${sim.playoffs.map(m=>matchHtml(m,'Tiebreak playoff')).join('')}</div>`:'';
   let body='';
   if(postSimView==='teams'){
-    body=teamReviewHtml(state.managers,sim.playerStats||[],reviewManagerId,false,sim.matches||[])+draftHistoryHtml();
+    body=teamReviewHtml(state.managers,sim.playerStats||[],reviewManagerId,false,sim.matches||[])+draftHistoryPanel;
   }else{
-    if(resultsTab==='season') body=`<div class="card"><h2>Final table</h2>${standingsHtml(sim.table)}</div>${playoffs}<div class="card"><h2>Gameweek results</h2><div class="matches">${gameweekResultsHtml(sim.matches||[],sim.gameweeks||null)}</div></div><div class="card"><h2>Team ratings</h2><p class="muted small">${isActionBeta()?'Attribute-derived team ratings describe the XI, but do not directly control Action match outcomes.':'The team ratings that drove the simulation. Individual hidden player ratings remain secret.'}</p>${(state.teamRanking?.length?[...state.managers].sort((a,b)=>state.teamRanking.findIndex(x=>x.id===a.id)-state.teamRanking.findIndex(x=>x.id===b.id)):state.managers).map(m=>`<div class="rating-summary"><div><b>${esc(m.name)}</b><span>${isFreeformLike()?esc(m.finalFormation||'XI'):esc(m.formation||'XI')}</span></div><strong>${state.teamRatings?.[m.id]?.overall??'—'}${state.teamRanking?.find(x=>x.id===m.id)?.topRated?' ★':''}</strong></div>`).join('')}</div>${draftHistoryHtml()}`;
+    if(resultsTab==='season') body=`<div class="card"><h2>Final table</h2>${standingsHtml(sim.table)}</div>${playoffs}<div class="card"><h2>Gameweek results</h2><div class="matches">${gameweekResultsHtml(sim.matches||[],sim.gameweeks||null)}</div></div><div class="card"><h2>Team ratings</h2><p class="muted small">${isActionBeta()?'Attribute-derived team ratings describe the XI, but do not directly control Action match outcomes.':'The team ratings that drove the simulation. Individual hidden player ratings remain secret.'}</p>${(state.teamRanking?.length?[...state.managers].sort((a,b)=>state.teamRanking.findIndex(x=>x.id===a.id)-state.teamRanking.findIndex(x=>x.id===b.id)):state.managers).map(m=>`<div class="rating-summary"><div><b>${esc(m.name)}</b><span>${isFreeformLike()?esc(m.finalFormation||'XI'):esc(m.formation||'XI')}</span></div><strong>${state.teamRatings?.[m.id]?.overall??'—'}${state.teamRanking?.find(x=>x.id===m.id)?.topRated?' ★':''}</strong></div>`).join('')}</div>${draftHistoryPanel}`;
     else if(resultsTab==='players') body=`<div class="card"><h2>League player stats</h2><p class="muted">Top 10 performers across every manager's XI.</p>${leaderboardHtml(statsMetric)}</div>`;
     else if(resultsTab==='tots') body=`<div class="card"><div class="budget"><div><h2>Team of the Season</h2><p class="muted no-margin">Best-performing valid XI by average match rating, using the positions players were actually deployed in with sensible neighbouring roles.</p></div><b>${esc(sim.teamOfSeason?.formation||'XI')}</b></div><div class="spacer14"></div>${totsPitchHtml(sim.teamOfSeason)}</div>`;
     else body=sessionHtml();
@@ -1549,6 +1582,7 @@ function fullResults(){
   if(postSimView==='results'){wireResultTabs();wireStatSwitch();}
   document.querySelectorAll('[data-post-view]').forEach(b=>b.onclick=()=>{postSimView=b.dataset.postView;fullResults();});
   document.querySelectorAll('[data-team-review]').forEach(b=>b.onclick=()=>{reviewManagerId=b.dataset.teamReview;fullResults();});
+  document.querySelectorAll('[data-action-period]').forEach(b=>b.onclick=()=>{actionTeamStatPeriod=b.dataset.actionPeriod==='perGame'?'perGame':'total';fullResults();});
   const audit=document.querySelector('#exportMatchBeta');if(audit)audit.onclick=()=>{
     const code=prompt('Enter the existing Prem Draft admin code to download the private Project MATCH audit:','');
     if(code===null)return;
@@ -1743,7 +1777,7 @@ socket.on('state',s=>{
   if(phaseChanged){
     selectedLineupSlot=null;
     if(s.phase==='draft'){tab='draft';nominationSearch='';nominationPosition='ALL';firstSessionRecoveryCode=null;}
-    if(s.phase==='results'){resultsTab='season';statsMetric='goals';postSimView='results';reviewManagerId=meId||null;}
+    if(s.phase==='results'){resultsTab='season';statsMetric='goals';postSimView='results';reviewManagerId=meId||null;actionTeamStatPeriod='total';}
   }
   let handled=false;
   if(viewingRecords){
