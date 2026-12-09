@@ -16,6 +16,7 @@ let nominationPosition='ALL';
 let blindEndgameAnnounced=false;
 let viewingRecords=false;
 let recordsSection='all';
+let recordsDomain='official',actionRecordsData=null,actionRecordOpened=null,actionRecordsTab='managers';
 let selectedDraftSizes=new Set(['2','3','4','5+']);
 let recordSort={all:{key:'ppg',dir:-1},players:{key:'drafted',dir:-1},owned:{key:'drafts',dir:-1},rivals:{key:'winPercentage',dir:-1},owners:{key:'drafted',dir:-1}};
 let footballerData=null,footballerQuery='',footballerPack='all',footballerSelectedKey=null,footballerShowAll=false;
@@ -267,6 +268,7 @@ function packName(){return state?.packLabels?.[state.pack]||'Player Pack'}
 function isActionBeta(){return state?.pack==='all_time_prem_action_beta'}
 function simEngineLabel(){return isActionBeta()?'Action Sim (Beta)':state?.simulationEngine==='match_beta'?'Project MATCH':'Classic'}
 function actionPlayerProfile(p){return isActionBeta()&&p?.playerProfile?`<div class="action-player-profile">Player Profile: ${esc(p.playerProfile)}</div>`:''}
+function actionStyleName(id){return ({balanced:'Balanced',possession:'Possession',direct:'Direct','high-press':'High Press',counter:'Counter Attack'})[id]||'Balanced'}
 function modeName(){return state?.modeLabels?.[state.mode]||'Game Mode'}
 function isFreeformLike(){return ['freeform','nomination','blind','priority'].includes(state?.mode)}
 function commissionerMarkup(){
@@ -291,7 +293,7 @@ function wireCommissioner(){
 function shell(content){
   applyVisualTheme();
   const commissioner=(state?.hostId===meId&&['draft','team_build'].includes(state?.phase))?'<button class="theme-toggle commissioner-button" id="commissionerBtn" aria-label="Commissioner controls">⚙</button>':'';
-  const practice=(state&&state.phase!=='lobby'&&state.saveToHistory===false)?'<span class="practice-badge">PRACTICE</span>':'';
+  const practice=(state&&state.phase!=='lobby'&&!isActionBeta()&&state.saveToHistory===false)?'<span class="practice-badge">PRACTICE</span>':'';
   app.innerHTML=`<div class="wrap"><div class="topbar"><div class="brand">⚽ Prem Draft ${practice}</div><div class="top-actions">${commissioner}<button class="theme-toggle" id="themeToggle" aria-label="Visual theme: ${visualTheme}. Tap to switch.">${themeButtonLabel()}</button></div></div>${content}${commissionerMarkup()}</div>`;
   wireThemeToggle();wireCommissioner();refreshSeatRecoveryApprovals();
 }
@@ -467,7 +469,7 @@ function phase12Lobby(){
     const modes=Object.entries(state.modeLabels||{}).filter(([k])=>k!=='hard'&&(!isActionBeta()||['freeform','blind'].includes(k)));
     const modeOptions=(state.mode==='hard'?'<option value="hard" selected disabled>Hard Mode (Legacy)</option>':'')+modes.map(([k,label])=>`<option value="${esc(k)}" ${state.mode===k?'selected':''}>${esc(label)}</option>`).join('');
     const packOptions=Object.entries(state.packLabels||{}).map(([k,label])=>`<option value="${esc(k)}" ${state.pack===k?'selected':''}>${esc(label)} (${state.packCounts?.[k]||0} players)</option>`).join('');
-    $('setupContent').innerHTML=`<div class="setting-rows"><div class="setting-line"><label for="mode">Game mode</label><div class="select-holder"><select class="control-select" id="mode">${modeOptions}</select></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p></div><div class="setting-line"><label>Simulation engine</label>${isActionBeta()?'<div class="summary-value">Action Sim (Beta) · Experimental</div><p class="setting-help">Only for this pack. No permanent Records.</p>':`<div class="select-holder"><select class="control-select" id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH</option></select></div><p class="setting-help">${state.simulationEngine==='match_beta'?'Competitive player-driven chances with tactics and roles.':'Original match simulation.'}</p>`}</div><div class="setting-line"><label for="pack">Player pack</label><div class="select-holder"><select class="control-select" id="pack">${packOptions}</select></div></div>${priorityHtml}<div class="setting-divider"></div>${isActionBeta()?'<p class="setting-help">Action Sim Beta is excluded from permanent Records.</p>':`<label class="official-row"><input id="saveToHistory" type="checkbox" ${officialChecked?'checked':''}><div><b>Save to All-Time Records</b><span>${officialChecked?'Official game · counts towards permanent records.':'Practice / unranked · no changes to permanent leaderboards.'}</span></div></label>`}</div>`;
+    $('setupContent').innerHTML=`<div class="setting-rows"><div class="setting-line"><label for="mode">Game mode</label><div class="select-holder"><select class="control-select" id="mode">${modeOptions}</select></div><p class="setting-help">${esc(modeDesc[state.mode]||'')}</p></div><div class="setting-line"><label>Simulation engine</label>${isActionBeta()?'<div class="summary-value">Action Sim (Beta) · Experimental</div><p class="setting-help">Only for this pack. Saves separately to Action Sim Beta Records.</p>':`<div class="select-holder"><select class="control-select" id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH</option></select></div><p class="setting-help">${state.simulationEngine==='match_beta'?'Competitive player-driven chances with tactics and roles.':'Original match simulation.'}</p>`}</div><div class="setting-line"><label for="pack">Player pack</label><div class="select-holder"><select class="control-select" id="pack">${packOptions}</select></div></div>${priorityHtml}<div class="setting-divider"></div>${isActionBeta()?'<p class="setting-help">Action Sim Beta results save to separate Action Sim Beta Records, not Official Records.</p>':`<label class="official-row"><input id="saveToHistory" type="checkbox" ${officialChecked?'checked':''}><div><b>Save to All-Time Records</b><span>${officialChecked?'Official game · counts towards permanent records.':'Practice / unranked · no changes to permanent leaderboards.'}</span></div></label>`}</div>`;
     $('mode').onchange=e=>socket.emit('setMode',{mode:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     $('pack').onchange=e=>socket.emit('setPack',{pack:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
     if($('simulationEngine'))$('simulationEngine').onchange=e=>socket.emit('setSimulationEngine',{engine:e.target.value},r=>{if(r&&!r.ok)showToast(r.error)});
@@ -612,6 +614,7 @@ function loadAllRecords(){
 }
 
 function openRecords(){
+  recordsDomain='official';actionRecordsData=null;actionRecordOpened=null;
   viewingRecords=true;recordsSummaryData=null;recordsGroupData=null;recordsAllData=null;recordsAdminMode=false;recordsAdminData=null;recordsAdminProfilesData=null;historicalCompetition=null;
   shell('<div class="card"><h1>All-Time Records</h1><p class="muted">Loading permanent history…</p></div>');
   socket.emit('recordsSummary',{},r=>{
@@ -632,6 +635,7 @@ function openRecords(){
   });
 }
 function closeRecords(){
+  recordsDomain='official';actionRecordsData=null;actionRecordOpened=null;
   viewingRecords=false;recordsSummaryData=null;recordsGroupData=null;recordsAllData=null;recordsAdminMode=false;recordsAdminData=null;recordsAdminProfilesData=null;historicalCompetition=null;
   if(state||watching)render();else home();
 }
@@ -863,12 +867,58 @@ function wireAdminControls(){
     });
   };
 }
+function recordsDomainToggle(){return `<div class="record-tabs records-domain-tabs"><button type="button" class="result-tab ${recordsDomain==='official'?'active':''}" data-record-domain="official">Official Records</button><button type="button" class="result-tab ${recordsDomain==='action'?'active':''}" data-record-domain="action">Action Sim Beta</button></div>`;}
+function wireRecordsDomainToggle(){document.querySelectorAll('[data-record-domain]').forEach(b=>b.onclick=()=>{
+ const dest=b.dataset.recordDomain;if(dest===recordsDomain)return;
+ recordsDomain=dest;if(dest==='action'){actionRecordOpened=null;loadActionRecords();}else recordsScreen();
+});}
+function loadActionRecords(){actionRecordsData=null;actionRecordOpened=null;recordsScreen();
+ socket.emit('actionRecordsOverview',{},r=>{if(!viewingRecords||recordsDomain!=='action')return;
+  if(!r?.ok){actionRecordsData={error:r?.error||'Action Beta Records unavailable.'};}else actionRecordsData=r;
+  recordsScreen();});}
+function openActionHistory(id){actionRecordOpened={loading:true};actionRecordsScreen();
+ socket.emit('actionRecordsCompetition',{competitionId:id},r=>{
+  if(!viewingRecords||recordsDomain!=='action')return;
+  actionRecordOpened=r?.ok?r.competition:{error:r?.error||'Could not open saved Action season.'};actionRecordsScreen();});}
+function actionRecordsScreen(){
+ if(!viewingRecords)return;
+ const data=actionRecordsData||{},open=actionRecordOpened;
+ let body='';
+ if(open){
+  if(open.loading)body='<div class="card"><h2>Loading saved Action season…</h2></div>';
+  else if(open.error)body=`<div class="card">${esc(open.error)}</div>`;
+  else{
+   const d=open.data||{},participants=d.participants||[],champion=participants.find(p=>p.profileId===d.championProfileId),
+    playoff=(d.playoffs||[]).length?`<div class="card"><h2>Title tiebreak</h2>${d.playoffs.map(m=>matchHtml(m,'Tiebreak')).join('')}</div>`:'';
+   const teams=`<div class="card"><h2>Teams and playing styles</h2>${participants.map(p=>`<div class="action-history-team"><b>${esc(p.displayName)}</b> · ${esc(p.formation||'XI')} · ${esc(actionStyleName(p.style))}<div>${['overall','attack','midfield','defence'].map(k=>`${esc(k)} ${p.teamRating?.[k]??'—'}`).join(' · ')}</div></div>`).join('')}</div>`;
+   const players=[...(d.playerStats||[])].sort((a,b)=>b.goals-a.goals||b.assists-a.assists).slice(0,30);
+   body=`<div class="card"><h2>🏆 ${esc(champion?.displayName||'Action Sim season')}</h2><p class="muted">${esc(adminDate(open.completedAt))} · ${esc(open.mode)} · ${esc(open.engineVersion||'')}</p><p class="muted small">Separate Action Sim Beta history · ${d.matches?.length||0} league fixtures</p></div><div class="card"><h2>Final standings</h2>${standingsHtml(d.finalTable||[])}</div>${teams}${playoff}<div class="card"><h2>Full match history</h2>${(d.matches||[]).map(m=>matchHtml(m,`Gameweek ${m.gameweekNumber||'—'}`)).join('')}</div><div class="card"><h2>Player statistics</h2><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Goals</th><th>Assists</th><th>Shots</th><th>Avg</th></tr></thead><tbody>${players.map(p=>`<tr><td>${esc(p.player)}</td><td>${p.goals||0}</td><td>${p.assists||0}</td><td>${p.shots||0}</td><td>${Number(p.avgRating||0).toFixed(2)}</td></tr>`).join('')}</tbody></table></div></div>`;
+  }
+  body=`<button class="secondary" id="backActionHistory">← Back to Action Records</button>${body}`;
+ }else if(!actionRecordsData)body='<div class="card">Loading Action Beta Records…</div>';
+ else if(data.error)body=`<div class="card"><p>${esc(data.error)}</p></div>`;
+ else{
+  const tabs=[['managers','Managers'],['footballers','Footballers'],['h2h','Head to Head'],['history','Competitions']];
+  let inner='';
+  if(actionRecordsTab==='managers')inner=`<h2>Action Beta manager leaderboard</h2><p class="muted small">Based only on Action Sim Beta matches; points/game and title rate.</p><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Manager</th><th>PPG</th><th>Win %</th><th>Titles %</th><th>Matches</th></tr></thead><tbody>${(data.table||[]).map(p=>`<tr><td><b>${esc(p.name)}</b></td><td>${Number(p.ppg).toFixed(2)}</td><td>${Number(p.winPercentage).toFixed(1)}%</td><td>${Number(p.titlePercentage).toFixed(1)}%</td><td>${p.p}</td></tr>`).join('')}</tbody></table></div>`;
+  if(actionRecordsTab==='footballers')inner=`<h2>Action Beta footballers</h2><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Apps</th><th>Goals</th><th>Assists</th><th>xG</th><th>Pass %</th></tr></thead><tbody>${(data.footballers||[]).map(p=>`<tr><td>${esc(p.name)}</td><td>${p.apps}</td><td>${p.goals}</td><td>${p.assists}</td><td>${Number(p.xg).toFixed(1)}</td><td>${Number(p.passAccuracy).toFixed(1)}%</td></tr>`).join('')}</tbody></table></div>`;
+  if(actionRecordsTab==='h2h')inner=`<h2>Action Beta head-to-head</h2>${(data.h2h||[]).map(h=>`<div class="action-history-team"><b>${esc(h.oneName)}</b> ${h.oneWins}–${h.draws}–${h.twoWins} <b>${esc(h.twoName)}</b><div class="muted small">${h.meetings} meetings · Goals ${h.oneGoals}–${h.twoGoals}</div></div>`).join('')||'<p class="muted">No completed head-to-head matches yet.</p>'}`;
+  if(actionRecordsTab==='history')inner=`<h2>Action Beta competitions</h2>${(data.drafts||[]).map(d=>`<div class="action-history-team"><b>${esc(adminDate(d.completedAt))} · ${esc(d.champion)}</b><div class="muted small">${d.managerCount} managers · ${d.matchCount} fixtures · ${esc(d.mode)}</div><button class="secondary small-button action-history-open" data-action-history="${esc(d.competitionId)}">Open full season and Match Details</button></div>`).join('')||'<p class="muted">No saved Action Beta competitions yet.</p>'}`;
+  body=`<div class="record-tabs">${tabs.map(([id,label])=>`<button class="result-tab ${actionRecordsTab===id?'active':''}" data-action-record-tab="${id}">${label}</button>`).join('')}</div><div class="card">${inner}</div>`;
+ }
+ shell(`${recordsDomainToggle()}<div class="card records-header"><div><div class="muted small">SEPARATE EXPERIMENTAL HISTORY</div><h1>⚽ Action Sim Beta Records</h1><p class="muted small">Never included in Official Records.</p></div><button class="secondary" id="recordsBack">Back</button></div>${body}`);
+ wireRecordsDomainToggle();const back=document.querySelector('#recordsBack');if(back)back.onclick=closeRecords;
+ const hist=document.querySelector('#backActionHistory');if(hist)hist.onclick=()=>{actionRecordOpened=null;actionRecordsScreen();};
+ document.querySelectorAll('[data-action-record-tab]').forEach(b=>b.onclick=()=>{actionRecordsTab=b.dataset.actionRecordTab;actionRecordsScreen();});
+ document.querySelectorAll('[data-action-history]').forEach(b=>b.onclick=()=>openActionHistory(b.dataset.actionHistory));
+}
 function recordsScreen(){
   if(!viewingRecords)return;
+  if(recordsDomain==='action')return actionRecordsScreen();
   if(historicalCompetition)return historicalCompetitionScreen();
   if(!recordsSummaryData)return;
   if(recordsAdminMode){
-    shell(`<div class="card records-header"><div><div class="muted small">PERMANENT HISTORY</div><h1>🏆 All-Time Records</h1></div><button class="secondary" id="recordsBack">Close</button></div>${adminRecordsHtml()}`);
+    shell(`${recordsDomainToggle()}<div class="card records-header"><div><div class="muted small">PERMANENT HISTORY</div><h1>🏆 All-Time Records</h1></div><button class="secondary" id="recordsBack">Close</button></div>${adminRecordsHtml()}`);wireRecordsDomainToggle();
     document.querySelector('#recordsBack').onclick=closeRecords;wireAdminControls();return;
   }
   const profiles=recordsSummaryData.profiles||[],picker=(id,selected)=>`<select id="${id}">${profiles.map(p=>`<option value="${esc(p.profileId)}" ${p.profileId===selected?'selected':''}>${esc(p.name)}</option>`).join('')}</select>`;
@@ -887,8 +937,8 @@ function recordsScreen(){
   }else{
     body=`<div class="card"><h2>Manager profile</h2>${filterButton}<label>Select manager</label>${picker('recordsProfileSelect',recordsManagerId)}</div>${recordProfileHtml()}`;
   }
-  shell(`<div class="card records-header"><div><div class="muted small">PERMANENT HISTORY</div><h1>🏆 All-Time Records</h1>${recordsConnectionHtml()}</div><div class="profile-actions">${recordsAdminConfigured?'<button class="secondary small-button" id="recordsAdmin">Admin</button>':''}<button class="secondary" id="recordsBack">Back</button></div></div>${nav}${body}`);
-  document.querySelector('#recordsBack').onclick=closeRecords;
+  shell(`${recordsDomainToggle()}<div class="card records-header"><div><div class="muted small">PERMANENT HISTORY</div><h1>🏆 All-Time Records</h1>${recordsConnectionHtml()}</div><div class="profile-actions">${recordsAdminConfigured?'<button class="secondary small-button" id="recordsAdmin">Admin</button>':''}<button class="secondary" id="recordsBack">Back</button></div></div>${nav}${body}`);
+  document.querySelector('#recordsBack').onclick=closeRecords;wireRecordsDomainToggle();
   const adminButton=document.querySelector('#recordsAdmin');if(adminButton)adminButton.onclick=openAdminRecords;
   document.querySelectorAll('[data-record-section]').forEach(b=>b.onclick=()=>{recordsSection=b.dataset.recordSection;loadCurrentRecordSection();});
   recordSortWiring();
@@ -945,9 +995,9 @@ function lobby(){
   ${firstProfileReminder}
   <div class="card"><h2>Game mode</h2>${host?`<select id="mode">${modeOptions}</select>`:`<div class="pack-display"><b>${esc(modeName())}</b></div>`}<p class="muted small">${esc(descriptions[state.mode]||'')}</p>${legacyControl}</div>
   ${prioritySettings}
-  <div class="card"><h2>Simulation engine</h2>${isActionBeta()?'<div class="pack-display"><b>Action Sim (Beta) · Experimental</b></div>':host?`<select id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic · current simulation</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH · Competitive</option></select>`:`<div class="pack-display"><b>${state.simulationEngine==='match_beta'?'Project MATCH':'Classic Simulation'}</b></div>`}<p class="muted small">${isActionBeta()?'Separate action-by-action simulator · Freeform and Blind Bid only · no permanent Records.':state.simulationEngine==='match_beta'?'Player-driven chances with four playing styles and three player responsibilities. Games can count towards permanent Records, just like Classic.':'The existing match engine, unchanged.'}</p></div>
+  <div class="card"><h2>Simulation engine</h2>${isActionBeta()?'<div class="pack-display"><b>Action Sim (Beta) · Experimental</b></div>':host?`<select id="simulationEngine"><option value="classic" ${state.simulationEngine!=='match_beta'?'selected':''}>Classic · current simulation</option><option value="match_beta" ${state.simulationEngine==='match_beta'?'selected':''}>Project MATCH · Competitive</option></select>`:`<div class="pack-display"><b>${state.simulationEngine==='match_beta'?'Project MATCH':'Classic Simulation'}</b></div>`}<p class="muted small">${isActionBeta()?'Separate action-by-action simulator · Freeform and Blind Bid only · saved to separate Action Sim Beta Records.':state.simulationEngine==='match_beta'?'Player-driven chances with four playing styles and three player responsibilities. Games can count towards permanent Records, just like Classic.':'The existing match engine, unchanged.'}</p></div>
   <div class="card"><h2>Player pack</h2>${host?`<select id="pack">${packOptions}</select><p class="muted small">Changing the pack makes everyone ready up again.</p>`:`<div class="pack-display"><b>${esc(packName())}</b><span class="muted">${state.packCounts?.[state.pack]||0} players</span></div>`}</div>
-  ${isActionBeta()?'<div class="card record-save-card"><b>Action Sim Beta · Practice only</b><p class="muted small">No permanent Records are saved for this experimental pack.</p></div>':`<div class="card record-save-card"><label class="record-save-toggle"><input id="saveToHistory" type="checkbox" ${state.saveToHistory!==false?'checked':''} ${host?'':'disabled'}><span><b>Save this game to All-Time Records</b><small>${state.saveToHistory!==false?'Official game · completed simulation will count permanently.':'Practice / unranked · permanent leaderboards will not change.'}</small></span></label>${host?'':'<div class="muted small">Only the host can change this before the draft starts.</div>'}</div>`}
+  ${isActionBeta()?'<div class="card record-save-card"><b>Action Sim Beta · Separate Records</b><p class="muted small">Every completed season saves to separate Action Sim Beta Records; Official Records stay unchanged.</p></div>':`<div class="card record-save-card"><label class="record-save-toggle"><input id="saveToHistory" type="checkbox" ${state.saveToHistory!==false?'checked':''} ${host?'':'disabled'}><span><b>Save this game to All-Time Records</b><small>${state.saveToHistory!==false?'Official game · completed simulation will count permanently.':'Practice / unranked · permanent leaderboards will not change.'}</small></span></label>${host?'':'<div class="muted small">Only the host can change this before the draft starts.</div>'}</div>`}
   ${formationCard}
   <div class="card"><h2>Managers</h2>${managersHtml}</div>
   ${host?`<button class="primary big" id="start">Start draft</button>`:''}`);
@@ -1216,8 +1266,9 @@ function formationOptionsHtml(selected){
 
 function tacticsCardHtml(m){
   if(isActionBeta()){
-    const labels={balanced:'Balanced',possession:'Possession & Control',direct:'Direct & Counterattack',press:'High Press'},selected=m.tactics?.style||'balanced';
-    return `<div class="card action-tactics-card"><h2>Playing style</h2><select id="actionStyle">${Object.entries(labels).map(([id,label])=>`<option value="${id}" ${selected===id?'selected':''}>${label}</option>`).join('')}</select><p class="muted small">For this experimental beta, all playing styles use the same neutral simulation settings. Your choice is saved but does not affect the match.</p></div>`;
+    const labels={balanced:'Balanced',possession:'Possession',direct:'Direct', 'high-press':'High Press',counter:'Counter Attack'},selected=m.tactics?.style||'balanced';
+    const details={balanced:'Neutral action choices and team positioning.',possession:'More patient possession and short-passing choices.',direct:'Prefer quicker forward progression and earlier chances.', 'high-press':'Apply more pressure to recover the ball higher up.',counter:'Prioritise quick breaks when possession is won.'};
+    return `<div class="card action-tactics-card"><h2>Playing style</h2><select id="actionStyle">${Object.entries(labels).map(([id,label])=>`<option value="${id}" ${selected===id?'selected':''}>${label}</option>`).join('')}</select><p class="muted small" id="actionStyleExplanation">${esc(details[selected]||details.balanced)}</p><p class="muted small">Style changes action choices, not player skill or execution bonuses.</p></div>`;
   }
   if(state.simulationEngine!=='match_beta')return '';
   const pr=state.tacticPreview,raw=m.tactics||{},style=raw.style||'balanced';
@@ -1237,7 +1288,11 @@ function tacticsCardHtml(m){
   </div>`;
 }
 function wireTactics(){
-  if(isActionBeta()){const control=document.querySelector('#actionStyle');if(control)control.onchange=()=>socket.emit('setTactics',{style:control.value},r=>{if(!r?.ok)showToast(r?.error||'Could not save playing style')});return;}
+  if(isActionBeta()){const control=document.querySelector('#actionStyle');if(control)control.onchange=()=>{
+   const info=document.querySelector('#actionStyleExplanation'),descriptions={balanced:'Neutral action choices and team positioning.',possession:'More patient possession and short-passing choices.',direct:'Prefer quicker forward progression and earlier chances.','high-press':'Apply more pressure to recover the ball higher up.',counter:'Prioritise quick breaks when possession is won.'};
+   if(info)info.textContent=descriptions[control.value]||'';
+   socket.emit('setTactics',{style:control.value},r=>{if(!r?.ok)showToast(r?.error||'Could not save playing style')});
+  };return;}
   if(state.simulationEngine!=='match_beta')return;
   const style=document.querySelector('#matchStyle');if(!style)return;
   const send=()=>{
@@ -1290,7 +1345,7 @@ function teamBuild(){
 
 
 function ratingPanelHtml(r){
-  if(isActionBeta()&&r)return `<div class="ratings"><div class="overall-rating"><span>OVERALL</span><strong>${r.overall}</strong></div><div class="rating-grid">${['attack','midfield','defence'].map(k=>`<div><span>${k[0].toUpperCase()+k.slice(1)}</span><b>${r[k]}</b></div>`).join('')}</div></div>`;
+  if((isActionBeta()||r?.positionalFit===undefined)&&r)return `<div class="ratings"><div class="overall-rating"><span>OVERALL</span><strong>${r.overall}</strong></div><div class="rating-grid">${['attack','midfield','defence'].map(k=>`<div><span>${k[0].toUpperCase()+k.slice(1)}</span><b>${r[k]}</b></div>`).join('')}</div></div>`;
   if(!r)return '<div class="muted small">Pre-simulation team ratings unavailable for this saved team.</div>';
   return `<div class="ratings"><div class="overall-rating"><span>OVERALL</span><strong>${r.overall}</strong></div><div class="rating-grid"><div><span>Attack</span><b>${r.attack}</b></div><div><span>Midfield</span><b>${r.midfield}</b></div><div><span>Defence</span><b>${r.defence}</b></div><div><span>Positional Fit</span><b>${r.positionalFit}</b></div><div><span>Team Balance</span><b>${r.teamBalance}</b></div>${r.attackBalance!==undefined?`<div><span>Attack Balance</span><b>${r.attackBalance}</b></div><div><span>Midfield Balance</span><b>${r.midfieldBalance}</b></div><div><span>Defence Balance</span><b>${r.defenceBalance}</b></div><div><span>Wide Partnerships</span><b>${r.width}</b></div>`:`<div><span>Formation Fit (legacy)</span><b>${r.formationSuitability??'—'}</b></div>`}</div></div>`;
 }
@@ -1363,7 +1418,7 @@ function revealedTeamHtml(m){
   const top=!!rank?.topRated;
   const rankLabel=`<div class="team-reveal-rank">${rank?`<span class="rank-number">#${rank.rank} overall</span>`:''}${top?'<span class="top-rated-badge">★ TOP RATED</span>':''}</div>`;
   if(isFreeformLike()){
-    return `<div class="card team-reveal manager-accent-card ${top?'top-rated-team':''}" style="--manager-color:${esc(m.color||'#64748b')}">${rankLabel}<div class="budget"><div><h2 class="manager-name-with-dot">${managerNameHtml(m)}</h2><div class="muted">${esc(m.finalFormation||'XI')}</div></div><b>£${m.budget}m left</b></div>${ratingsHtml(m)}${tacticalRevealHtml(m)}${pitchHtml(m,false)}</div>`;
+    return `<div class="card team-reveal manager-accent-card ${top?'top-rated-team':''}" style="--manager-color:${esc(m.color||'#64748b')}">${rankLabel}<div class="budget"><div><h2 class="manager-name-with-dot">${managerNameHtml(m)}</h2><div class="muted">${esc(m.finalFormation||'XI')}</div></div><b>£${m.budget}m left</b></div>${ratingsHtml(m)}${isActionBeta()?`<div class="muted small">Playing style: <strong>${esc(actionStyleName(m.tactics?.style))}</strong> · Team ratings estimate attribute strength; match outcomes are action-driven.</div>`:tacticalRevealHtml(m)}${pitchHtml(m,false)}</div>`;
   }
   return `<div class="card team-reveal manager-accent-card ${top?'top-rated-team':''}" style="--manager-color:${esc(m.color||'#64748b')}">${rankLabel}<div class="budget"><div><h2 class="manager-name-with-dot">${managerNameHtml(m)}</h2><div class="muted">${esc(m.formation||'XI')}</div></div><b>£${m.budget}m left</b></div>${ratingsHtml(m)}${tacticalRevealHtml(m)}<div class="squad">${hardSquadHtml(m)}</div></div>`;
 }
@@ -1406,13 +1461,26 @@ function gameweekResultsHtml(matches,gameweeks=null){
   return rows.map(g=>gameweekCardHtml(g,{showByes:!!gameweeks?.length})).join('');
 }
 
+function actionMatchDetailsHtml(m){
+ const d=m?.matchDetails;if(!d)return '';
+ const home=d.teams?.[0]||{},away=d.teams?.[1]||{},safe=n=>Number(n)||0;
+ const cols=[['Shots','shots'],['Shots on target','onTarget'],['xG','xg'],['Possession','possession'],
+  ['Passes','passes'],['Completed passes','completed'],['Take-ons won','takeonWins'],['Tackles','tackles'],
+  ['Interceptions','interceptions'],['Corners','corners'],['Fouls','fouls'],['Offsides','offsides'],
+  ['Penalties','penalties'],['Yellow cards','yellows'],['Red cards','reds'],['Saves','saves']];
+ return `<details class="action-match-details"><summary>Match Details · full statistics</summary>
+ <div class="action-goal-events"><b>Goals and assists</b>${(d.goals||[]).length?(d.goals||[]).map(g=>`<div>${esc(String(g.minute))}' · ${esc(g.side===0?m.homeName:m.awayName)} · <b>${esc(g.scorer)}</b>${g.assist?` (assist: ${esc(g.assist)})`:''}</div>`).join(''):'<div class="muted">No goals</div>'}</div>
+ <div class="table-wrap"><table class="action-detail-table"><thead><tr><th>${esc(m.homeName)}</th><th>Match statistic</th><th>${esc(m.awayName)}</th></tr></thead><tbody>${cols.map(([label,key])=>`<tr><td>${key==='xg'?safe(home[key]).toFixed(2):safe(home[key])}</td><td>${label}</td><td>${key==='xg'?safe(away[key]).toFixed(2):safe(away[key])}</td></tr>`).join('')}</tbody></table></div>
+ <details class="action-player-detail"><summary>Individual match statistics</summary><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>G</th><th>A</th><th>Passes</th><th>Shots</th><th>Tackles</th><th>Rating</th></tr></thead><tbody>${(d.players||[]).map(p=>`<tr><td>${esc(p.player)}</td><td>${p.goals||0}</td><td>${p.assists||0}</td><td>${p.completed||0}/${p.passes||0}</td><td>${p.shots||0}</td><td>${p.tackles||0}</td><td>${Number(p.matchRating||0).toFixed(1)}</td></tr>`).join('')}</tbody></table></div></details>
+ </details>`;
+}
 function matchHtml(m,label='League match'){
   const pen=m.penalties?` <span class="pens">(${m.penalties.home}–${m.penalties.away} pens)</span>`:'';
   const et=m.wentExtraTime?' · AET':'';
   const pom=m.playerOfMatch?`<div class="potm">⭐ Player of the Match: <b>${esc(m.playerOfMatch.player)}</b> · ${Number(m.playerOfMatch.rating).toFixed(1)}</div>`:'';
   const shotLine=(Number.isFinite(m.homeShotsOnTarget)&&Number.isFinite(m.awayShotsOnTarget))?`<div class="match-meta"><span>Shots on target ${m.homeShotsOnTarget}–${m.awayShotsOnTarget}</span><span>GK saves ${m.homeSaves??0}–${m.awaySaves??0}</span></div>`:'';
   const homeColour=managerColourById(m.homeId),awayColour=managerColourById(m.awayId);
-  return `<div class="match-card">${label?`<div class="match-label">${esc(label)}${et}</div>`:''}<div class="scoreline"><div>${homeColour?`<span class="manager-dot" style="--manager-color:${esc(homeColour)}"></span>`:''}<b>${esc(m.homeName)}</b><span>HOME</span></div><strong>${m.homeGoals}–${m.awayGoals}${pen}</strong><div class="right-team">${awayColour?`<span class="manager-dot" style="--manager-color:${esc(awayColour)}"></span>`:''}<b>${esc(m.awayName)}</b><span>AWAY</span></div></div><div class="scorers"><div><b>${esc(m.homeName)}:</b> ${scorerList(m.homeScorers)}</div><div><b>${esc(m.awayName)}:</b> ${scorerList(m.awayScorers)}</div></div>${Number.isFinite(m.homeXg)&&Number.isFinite(m.awayXg)?`<div class="action-match-stats"><span>Shots ${m.homeShots}–${m.awayShots}</span><span>xG ${Number(m.homeXg).toFixed(2)}–${Number(m.awayXg).toFixed(2)}</span><span>Possession ${m.homePossession}%–${m.awayPossession}%</span></div>`:shotLine}${pom}</div>`;
+  return `<div class="match-card">${label?`<div class="match-label">${esc(label)}${et}</div>`:''}<div class="scoreline"><div>${homeColour?`<span class="manager-dot" style="--manager-color:${esc(homeColour)}"></span>`:''}<b>${esc(m.homeName)}</b><span>HOME</span></div><strong>${m.homeGoals}–${m.awayGoals}${pen}</strong><div class="right-team">${awayColour?`<span class="manager-dot" style="--manager-color:${esc(awayColour)}"></span>`:''}<b>${esc(m.awayName)}</b><span>AWAY</span></div></div><div class="scorers"><div><b>${esc(m.homeName)}:</b> ${scorerList(m.homeScorers)}</div><div><b>${esc(m.awayName)}:</b> ${scorerList(m.awayScorers)}</div></div>${Number.isFinite(m.homeXg)&&Number.isFinite(m.awayXg)?`<div class="action-match-stats"><span>Shots ${m.homeShots}–${m.awayShots}</span><span>xG ${Number(m.homeXg).toFixed(2)}–${Number(m.awayXg).toFixed(2)}</span><span>Possession ${m.homePossession}%–${m.awayPossession}%</span></div>`:shotLine}${pom}${actionMatchDetailsHtml(m)}</div>`;
 }
 function standingsHtml(rows){
   return `<div class="table-wrap"><table class="standings"><thead><tr><th>#</th><th>Manager</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th><th>Pts</th></tr></thead><tbody>${(rows||[]).map((r,i)=>{const c=managerColourById(r.id);return `<tr><td>${i+1}</td><td><b>${c?`<span class="manager-dot" style="--manager-color:${esc(c)}"></span>`:''}${esc(r.name)}</b></td><td>${r.p}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf}</td><td>${r.ga}</td><td>${r.gd>0?'+':''}${r.gd}</td><td><b>${r.pts}</b></td></tr>`}).join('')}</tbody></table></div>`;
@@ -1425,7 +1493,7 @@ function wireResultTabs(){
   document.querySelectorAll('[data-result-tab]').forEach(b=>b.onclick=()=>{resultsTab=b.dataset.resultTab;results()});
 }
 function leaderboardHtml(metric){
-  if(isActionBeta()){const labels={goals:'Goals',shots:'Shots',passes:'Completed passes',saves:'Saves'};
+  if(isActionBeta()){const labels={goals:'Goals',assists:'Assists',shots:'Shots',passes:'Completed passes',saves:'Saves'};
     if(!labels[metric])metric='goals';const rows=state.simulation?.leaderboards?.[metric]||[];
     return `<div class="stat-switch">${Object.entries(labels).map(([k,v])=>`<button class="stat-chip ${metric===k?'active':''}" data-stat="${k}">${v}</button>`).join('')}</div><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Manager</th><th>Pos</th><th>${labels[metric]}</th></tr></thead><tbody>${rows.map(p=>`<tr><td>${esc(p.player)}</td><td>${esc(p.managerName)}</td><td>${esc(p.deployedSlot)}</td><td>${metric==='passes'?p.completed+'/'+p.passes:p[metric]}</td></tr>`).join('')}</tbody></table></div>`;}
   const rows=state.simulation?.leaderboards?.[metric]||[];
@@ -1454,7 +1522,7 @@ function sessionHtml(){
 function permanentHistoryStatusHtml(){
   if(!state?.historySaveStatus)return '';
   const cls=state.historySaveStatus==='saved'?'history-saved':(state.historySaveStatus==='saving'?'history-saving':'history-warning');
-  const title=state.historySaveStatus==='saved'?'✓ Saved to All-Time Records':state.historySaveStatus==='saving'?'Saving to All-Time Records…':state.historySaveStatus==='practice'?'Practice game · not saved':'Permanent history notice';
+  const title=state.historySaveStatus==='saved'?(isActionBeta()?'✓ Saved to Action Sim Beta Records':'✓ Saved to All-Time Records'):state.historySaveStatus==='saving'?(isActionBeta()?'Saving to Action Sim Beta Records…':'Saving to All-Time Records…'):state.historySaveStatus==='practice'?'Practice game · not saved':'Permanent history notice';
   return `<div class="card ${cls}"><b>${title}</b><div class="muted small">${esc(state.historySaveMessage||'')}</div></div>`;
 }
 function fullResults(){
@@ -1468,13 +1536,13 @@ function fullResults(){
   if(postSimView==='teams'){
     body=teamReviewHtml(state.managers,sim.playerStats||[],reviewManagerId,false,sim.matches||[])+draftHistoryHtml();
   }else{
-    if(resultsTab==='season') body=`<div class="card"><h2>Final table</h2>${standingsHtml(sim.table)}</div>${playoffs}<div class="card"><h2>Gameweek results</h2><div class="matches">${gameweekResultsHtml(sim.matches||[],sim.gameweeks||null)}</div></div><div class="card"><h2>Team ratings</h2><p class="muted small">The team ratings that drove the simulation. Individual hidden player ratings remain secret.</p>${(state.teamRanking?.length?[...state.managers].sort((a,b)=>state.teamRanking.findIndex(x=>x.id===a.id)-state.teamRanking.findIndex(x=>x.id===b.id)):state.managers).map(m=>`<div class="rating-summary"><div><b>${esc(m.name)}</b><span>${isFreeformLike()?esc(m.finalFormation||'XI'):esc(m.formation||'XI')}</span></div><strong>${state.teamRatings?.[m.id]?.overall??'—'}${state.teamRanking?.find(x=>x.id===m.id)?.topRated?' ★':''}</strong></div>`).join('')}</div>${draftHistoryHtml()}`;
+    if(resultsTab==='season') body=`<div class="card"><h2>Final table</h2>${standingsHtml(sim.table)}</div>${playoffs}<div class="card"><h2>Gameweek results</h2><div class="matches">${gameweekResultsHtml(sim.matches||[],sim.gameweeks||null)}</div></div><div class="card"><h2>Team ratings</h2><p class="muted small">${isActionBeta()?'Attribute-derived team ratings describe the XI, but do not directly control Action match outcomes.':'The team ratings that drove the simulation. Individual hidden player ratings remain secret.'}</p>${(state.teamRanking?.length?[...state.managers].sort((a,b)=>state.teamRanking.findIndex(x=>x.id===a.id)-state.teamRanking.findIndex(x=>x.id===b.id)):state.managers).map(m=>`<div class="rating-summary"><div><b>${esc(m.name)}</b><span>${isFreeformLike()?esc(m.finalFormation||'XI'):esc(m.formation||'XI')}</span></div><strong>${state.teamRatings?.[m.id]?.overall??'—'}${state.teamRanking?.find(x=>x.id===m.id)?.topRated?' ★':''}</strong></div>`).join('')}</div>${draftHistoryHtml()}`;
     else if(resultsTab==='players') body=`<div class="card"><h2>League player stats</h2><p class="muted">Top 10 performers across every manager's XI.</p>${leaderboardHtml(statsMetric)}</div>`;
     else if(resultsTab==='tots') body=`<div class="card"><div class="budget"><div><h2>Team of the Season</h2><p class="muted no-margin">Best-performing valid XI by average match rating, using the positions players were actually deployed in with sensible neighbouring roles.</p></div><b>${esc(sim.teamOfSeason?.formation||'XI')}</b></div><div class="spacer14"></div>${totsPitchHtml(sim.teamOfSeason)}</div>`;
     else body=sessionHtml();
     body=`${resultNav()}${body}`;
   }
-  const betaNote=isActionBeta()?'<div class="card match-beta-banner"><b>Action Sim Beta · experimental</b><p class="muted small">Connected football actions decide matches. No results are saved to permanent Records.</p></div>':state.simulationEngine==='match_beta'?'<div class="card match-beta-banner"><b>Project MATCH · competitive</b><p class="muted small">Chance-based simulation. Official seasons count towards permanent Records when saving is enabled.</p></div>':'';
+  const betaNote=isActionBeta()?'<div class="card match-beta-banner"><b>Action Sim Beta · experimental</b><p class="muted small">Connected football actions decide matches. Completed seasons save to separate Action Sim Beta Records, never Official Records.</p></div>':state.simulationEngine==='match_beta'?'<div class="card match-beta-banner"><b>Project MATCH · competitive</b><p class="muted small">Chance-based simulation. Official seasons count towards permanent Records when saving is enabled.</p></div>':'';
   const simNote=exhibition?`<div class="card exhibition-banner"><b>Exhibition re-simulation #${state.exhibitionNumber||1}</b><div>This result is just for fun and does not change titles, head-to-heads or session history.</div></div>`:'';
   const controls=host?`<div class="post-sim-controls"><button class="secondary big" id="resimulate">${exhibition?'Re-simulate again':'Re-simulate season'}</button>${exhibition?'<button class="secondary big" id="officialResult">View official result</button>':''}<button class="primary big" id="again">Play again</button></div>`:'<div class="card muted">Waiting for the host to choose what happens next.</div>';
   shell(`${betaNote}${simNote}<div class="card champion"><div class="muted">${exhibition?'EXHIBITION WINNER':'SEASON CHAMPION'}</div><h1>🏆 ${esc(champion?.name||'Winner')}</h1><p class="muted">${esc(packName())} · ${esc(modeName())}</p></div>${!exhibition?permanentHistoryStatusHtml():''}${controls}${viewToggle}${body}${state.simulationEngine==='match_beta'?'<button class="secondary big" id="exportMatchBeta">🔒 Developer audit (admin code required)</button>':isActionBeta()?'<button class="secondary big" id="exportActionBeta">🔒 Download full first-fixture ACTION trace (admin only)</button>':''}<button class="secondary big" id="viewRecords">View All-Time Records</button><div class="spacer10"></div>`);
@@ -1499,7 +1567,7 @@ function fullResults(){
       link.href=url;link.download='prem-draft-action-sim-first-fixture-audit.json';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
     });
   };
-  const recordsButton=document.querySelector('#viewRecords');if(recordsButton)recordsButton.onclick=openRecords;
+  const recordsButton=document.querySelector('#viewRecords');if(recordsButton)recordsButton.onclick=()=>{openRecords();if(isActionBeta()){recordsDomain='action';loadActionRecords();}};
   if(host){
     document.querySelector('#again').onclick=()=>socket.emit('playAgain',{});
     document.querySelector('#resimulate').onclick=()=>socket.emit('resimulateSeason',{},r=>{if(r&&!r.ok)showToast(r.error)});
