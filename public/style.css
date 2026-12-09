@@ -792,3 +792,41 @@ body[data-theme="immersive"] .spectator-player-pill{background:#294032;color:#e9
 .action-history-team>button{margin-top:7px}
 .action-player-detail{margin-top:8px}
 @media(max-width:390px){.action-detail-table td,.action-detail-table th{font-size:.74rem;padding:7px 3px}.action-match-details{font-size:.85rem}.records-domain-tabs{gap:5px}}
+
+/* v17.1 Action Sim results cleanup — scoped; Classic/MATCH presentation unaffected. */
+.action-individual-teams{display:grid;gap:12px;margin:10px 0 3px}
+.action-individual-team{min-width:0;border:1px solid rgba(128,128,128,.22);border-radius:12px;padding:10px;background:rgba(128,128,128,.035)}
+.action-individual-team h4{font-size:.95rem;margin:0 0 9px;line-height:1.35}
+.action-match-player-table{min-width:570px}
+.action-match-player-table th:first-child,.action-match-player-table td:first-child{text-align:left}
+.action-stat-label{display:block;font-size:.65rem;font-weight:400;opacity:.7;white-space:nowrap}
+.action-team-header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0 12px}
+.action-team-header h3{margin:0 0 3px}
+.action-period-toggle{display:flex;align-items:center;gap:5px;padding:3px;border:1px solid rgba(128,128,128,.20);border-radius:12px}
+.action-period-toggle .result-tab{padding:7px 11px;min-height:36px;font-size:.8rem;white-space:nowrap}
+.action-team-table{min-width:980px}
+.action-team-table th:first-child,.action-team-table td:first-child{text-align:left}
+.action-stats-note{margin:10px 0 0;line-height:1.5}
+@media(max-width:600px){
+  .action-team-header{align-items:flex-start}
+  .action-period-toggle{width:100%}
+  .action-period-toggle button{flex:1}
+  .action-team-table-wrap{overflow:visible}
+  .action-team-table{display:block;width:100%;min-width:0;border:0}
+  .action-team-table thead{display:none}
+  .action-team-table tbody{display:grid;gap:8px}
+  .action-team-table tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 8px;padding:10px;border:1px solid rgba(128,128,128,.20);border-radius:11px}
+  .action-team-table td{display:flex;flex-direction:column;align-items:flex-start;text-align:left!important;min-width:0;padding:2px 0;border:0;white-space:normal;word-break:break-word;font-size:.79rem}
+  .action-team-table td::before{content:attr(data-label);font-size:.64rem;line-height:1.3;font-weight:700;opacity:.65;text-transform:uppercase;letter-spacing:.025em}
+  .action-team-table td.action-player-name{grid-column:span 3;font-size:.9rem}
+  .action-team-table td.action-rating{font-weight:800}
+  .action-team-table td:nth-child(3){grid-column:span 1}
+  .action-team-table td:nth-child(4),.action-team-table td:nth-child(5){font-weight:700}
+}
+@media(max-width:365px){.action-team-table tr{grid-template-columns:repeat(3,minmax(0,1fr))}.action-team-table td.action-player-name{grid-column:span 2}}
+
+.action-draft-archive{margin-top:12px;border:1px solid rgba(128,128,128,.2);border-radius:12px;padding:10px 12px}
+.action-draft-archive>summary{cursor:pointer;font-weight:700}
+.action-draft-archive[open]>summary{margin-bottom:10px}
+.action-individual-team .table-wrap{max-width:100%;overflow-x:auto}
+.action-individual-team .table-wrap:focus-visible{outline:2px solid currentColor}
