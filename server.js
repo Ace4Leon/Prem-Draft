@@ -590,7 +590,7 @@ function actionHistoryPayload(room,simulation){
   playerOfMatch:m.playerOfMatch||null,matchDetails:m.matchDetails||null,
   ...(m.penalties?{penalties:m.penalties}:{})});
  return {schemaVersion:'action-beta-history-1',engineVersion:ACTION.VERSION,
-  ratingModelVersion:'action-team-v1.3.1',homeDelta:ACTION.HOME_DELTA,
+  ratingModelVersion:'action-collective-rc1.1',homeDelta:ACTION.HOME_DELTA,
   simulationEngine:'action_beta',participants,championProfileId:profile(simulation.championId),
   finalTable:(simulation.table||[]).map((r,i)=>({...r,profileId:profile(r.id),rank:i+1})),
   matches:(simulation.matches||[]).map(safeMatch),playoffs:(simulation.playoffs||[]).map(safeMatch),
@@ -606,7 +606,7 @@ async function saveActionCompetition(room,simulation){
   await historyPool.query(`INSERT INTO prem_draft_action_beta_competitions
    (competition_id,room_code,mode,engine_version,rating_model_version,participant_profile_ids,data,private_fixture_seeds)
    VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb) ON CONFLICT (competition_id) DO NOTHING`,
-   [id,room.code,room.mode,ACTION.VERSION,'action-team-v1.3.1',JSON.stringify(ids),JSON.stringify(payload),JSON.stringify(room.actionFixtureSeeds||[])]);
+   [id,room.code,room.mode,ACTION.VERSION,'action-collective-rc1.1',JSON.stringify(ids),JSON.stringify(payload),JSON.stringify(room.actionFixtureSeeds||[])]);
   return {status:'saved',message:'Action season saved to separate Action Sim Beta Records (not Official Records).'};
  }catch(e){console.error('Action Beta history save failed:',e.message);return {status:'error',message:'The season finished, but Action Beta history could not be saved.'};}
 }
@@ -757,6 +757,7 @@ const FREEFORM_FORMATIONS = {
 // Compatibility: older saved competitions may still refer to the retired formation.
 FREEFORM_FORMATIONS['4-3-3 Wide']=[...FREEFORM_FORMATIONS['4-3-3 Balanced']];
 const SELECTABLE_FREEFORM_FORMATIONS=Object.keys(FREEFORM_FORMATIONS).filter(f=>f!=='4-3-3 Wide');
+const ACTION_FORMATIONS=ACTION.FORMATIONS;
 
 const FREEFORM_BASE_433 = ['GK','LB','CB','CB','RB','CM','CM','CM','LW','ST','RW'];
 const FREEFORM_CORE_POSITIONS = ['GK','LB','CB','RB','CM','LW','RW','ST'];
@@ -1013,6 +1014,17 @@ function completeDraftHistory(room){
   return rows;
 }
 
+function actionOwnerDropoffs(m){
+ if(!m?.finalFormation||!Object.hasOwn(ACTION_FORMATIONS,m.finalFormation))return [];
+ const slots=ACTION_FORMATIONS[m.finalFormation],owned=new Set(m.squad.map(p=>p.id));
+ const seen=new Set();const result=[];
+ for(let i=0;i<slots.length;i++){
+  const id=m.lineup?.[i];if(!owned.has(id)||seen.has(id))continue;
+  seen.add(id);
+  result.push({slotIndex:i,playerId:id,dropOff:ACTION.selectionDropOff(id,slots[i])});
+ }
+ return result;
+}
 function roomPublic(room,viewerId){
   const ratingsVisible = (room.phase==='reveal' || room.phase==='results');
   const teamRatings = ratingsVisible && room.teamAssessments
@@ -1082,9 +1094,13 @@ function roomPublic(room,viewerId){
     pack: room.pack,
     packLabels: {...PACKS,[ACTION.PACK]:'All-Time Premier League — Action Sim (Beta)',chaos:'Chaos Mode'},
     packCounts: packCounts(),
-    freeformFormations: SELECTABLE_FREEFORM_FORMATIONS,
+    freeformFormations: room.pack===ACTION.PACK?Object.keys(ACTION_FORMATIONS):SELECTABLE_FREEFORM_FORMATIONS,
     simulationAvailable: true,
     actionBeta:room.pack===ACTION.PACK,
+    // This field is NOT broadcast: roomPublic is constructed per viewer.
+    // Only the owner receives integer position loss for their own drafted lineup.
+    actionSelectionDropoffs: room.phase==='team_build'&&room.pack===ACTION.PACK&&viewerId&&room.managers.has(viewerId)
+      ? actionOwnerDropoffs(room.managers.get(viewerId)) : null,
     teamRatings,
     teamRanking,
     simulation: room.phase==='results' ? publicSimulation(room.simulation,room.simulationEngine,room.simulationRevealCount||0) : null,
@@ -1544,8 +1560,8 @@ function hardLineupEntries(m){
   });
 }
 
-function bestFitLineup(m,formation){
-  const slots=FREEFORM_FORMATIONS[formation]||[];
+function bestFitLineup(m,formation,pack=null){
+  const slots=(pack===ACTION.PACK?ACTION_FORMATIONS:FREEFORM_FORMATIONS)[formation]||[];
   const players=m.squad||[];
   if(slots.length!==11||players.length!==11) return players.map(p=>p.id);
   const size=1<<players.length;
@@ -1560,7 +1576,7 @@ function bestFitLineup(m,formation){
     for(let i=0;i<players.length;i++){
       if(mask&(1<<i)) continue;
       const next=mask|(1<<i);
-      const score=dp[mask]+positionalFit(players[i],slots[slotIndex]);
+      const score=dp[mask]+(pack===ACTION.PACK?-ACTION.selectionDropOff(players[i].id,slots[slotIndex]):positionalFit(players[i],slots[slotIndex]));
       if(score>dp[next]+1e-9){
         dp[next]=score;
         parent[next]={prev:mask,playerIndex:i};
@@ -1578,8 +1594,8 @@ function bestFitLineup(m,formation){
   return lineup;
 }
 
-function freeformLineupEntries(m){
-  const slots=FREEFORM_FORMATIONS[m.finalFormation]||[];
+function freeformLineupEntries(m,pack=null){
+  const slots=(pack===ACTION.PACK?ACTION_FORMATIONS:FREEFORM_FORMATIONS)[m.finalFormation]||[];
   if(slots.length!==11||!Array.isArray(m.lineup)||m.lineup.length!==11) throw new Error(`Could not build ${m.name}'s Freeform XI for simulation.`);
   return slots.map((slot,i)=>{
     const player=m.squad.find(p=>p.id===m.lineup[i]);
@@ -1607,7 +1623,7 @@ function teamsForSimulation(room){
 function runSelectedEngine(room,{official=false}={}){
   if(room.pack===ACTION.PACK){
     if(room.simulationEngine!=='action_beta')throw new Error('ACTION pack cannot use another simulation engine.');
-    const managers=[...room.managers.values()].map(m=>({id:m.id,name:m.name,assessment:room.teamAssessments.get(m.id),entries:freeformLineupEntries(m),tactics:m.tactics}));
+    const managers=[...room.managers.values()].map(m=>({id:m.id,name:m.name,formation:m.finalFormation,assessment:room.teamAssessments.get(m.id),entries:freeformLineupEntries(m,ACTION.PACK),tactics:m.tactics}));
     const out=ACTION.runCompetition(managers,{official});
     if(official){room.actionFirstTrace=out.firstMatchDiagnostic;room.actionFixtureSeeds=out.fixtureSeeds;}
     return out.simulation;
@@ -1621,8 +1637,8 @@ function runSelectedEngine(room,{official=false}={}){
 function buildTeamAssessments(room){
   const map=new Map();
   for(const m of room.managers.values()){
-    const entries=isFreeformLike(room.mode) ? freeformLineupEntries(m) : hardLineupEntries(m);
-    map.set(m.id,room.pack===ACTION.PACK?ACTION.assess(entries):assessLineup(entries,room.pack));
+    const entries=isFreeformLike(room.mode) ? (room.pack===ACTION.PACK?freeformLineupEntries(m,ACTION.PACK):freeformLineupEntries(m)) : hardLineupEntries(m);
+    map.set(m.id,room.pack===ACTION.PACK?ACTION.assess(entries,m.finalFormation):assessLineup(entries,room.pack));
   }
   return map;
 }
@@ -2022,8 +2038,8 @@ function removeLobbyManager(room,managerId,{notify=true,message='You were remove
   emitState(room);return true;
 }
 
-function validLineup(m){
-  if(!m.finalFormation || !FREEFORM_FORMATIONS[m.finalFormation]) return false;
+function validLineup(m,pack=null){
+  if(!m.finalFormation || !(pack===ACTION.PACK?ACTION_FORMATIONS:FREEFORM_FORMATIONS)[m.finalFormation]) return false;
   if(!Array.isArray(m.lineup) || m.lineup.length!==11) return false;
   const squadIds=m.squad.map(p=>p.id);
   const ids=m.lineup.filter(x=>x!==null && x!==undefined);
@@ -2458,8 +2474,8 @@ io.on('connection', socket=>{
 
   socket.on('setFinalFormation', ({formation})=>{
     const room=rooms.get(socket.data.room);const m=managerForSocket(room,socket);
-    if(!room||room.phase!=='team_build'||!isFreeformLike(room.mode)||!m||!FREEFORM_FORMATIONS[formation])return;
-    m.finalFormation=formation;m.teamReady=false;m.lineup=bestFitLineup(m,formation);m.tactics={style:'balanced',creator:null,scorer:null,anchor:null};emitState(room);
+    if(!room||room.phase!=='team_build'||!isFreeformLike(room.mode)||!m||!Object.hasOwn(room.pack===ACTION.PACK?ACTION_FORMATIONS:FREEFORM_FORMATIONS,formation))return;
+    m.finalFormation=formation;m.teamReady=false;m.lineup=bestFitLineup(m,formation,room.pack);m.tactics={style:'balanced',creator:null,scorer:null,anchor:null};emitState(room);
   });
 
   socket.on('setLineupSlot', ({slotIndex,playerId})=>{
@@ -2489,9 +2505,9 @@ io.on('connection', socket=>{
   socket.on('setTeamReady', ({ready},cb)=>{
     const room=rooms.get(socket.data.room);const m=managerForSocket(room,socket);
     if(!room||room.phase!=='team_build'||!(isFreeformLike(room.mode)||room.simulationEngine==='match_beta')||!m)return;
-    if(ready&&isFreeformLike(room.mode)&&!validLineup(m))return cb?.({ok:false,error:'Choose a formation and place all 11 players before setting your team.'});
+    if(ready&&isFreeformLike(room.mode)&&!validLineup(m,room.pack))return cb?.({ok:false,error:'Choose a formation and place all 11 players before setting your team.'});
     if(ready&&room.simulationEngine==='match_beta'){try{const entries=isFreeformLike(room.mode)?freeformLineupEntries(m):hardLineupEntries(m);const assessment=assessLineup(entries,room.pack);MATCH.validateManualSelections(assessment,m.tactics||{});MATCH.prepare(assessment,m.tactics||{});}catch(e){return cb?.({ok:false,error:e.message});}}
-    if(ready&&room.pack===ACTION.PACK){try{ACTION.assess(freeformLineupEntries(m));}catch(e){return cb?.({ok:false,error:e.message});}}
+    if(ready&&room.pack===ACTION.PACK){try{ACTION.assess(freeformLineupEntries(m,ACTION.PACK),m.finalFormation);}catch(e){return cb?.({ok:false,error:e.message});}}
     m.teamReady=!!ready;
     if(allTeamsReady(room)){try{enterReveal(room);}catch(e){m.teamReady=false;return cb?.({ok:false,error:'Action Sim team assessment failed: '+e.message});}}
     else emitState(room);cb?.({ok:true});
@@ -2623,7 +2639,7 @@ io.on('connection', socket=>{
     const sim=room.officialSimulation;
     const teams=[...room.managers.values()].map(m=>({managerId:m.id,name:m.name,
       formation:m.finalFormation,style:m.tactics?.style||'balanced',ratings:ACTION.publicAssessment(room.teamAssessments.get(m.id)),
-      lineup:freeformLineupEntries(m).map(({player,slot})=>({playerId:player.id,name:player.name,slot}))}));
+      lineup:freeformLineupEntries(m,ACTION.PACK).map(({player,slot})=>({playerId:player.id,name:player.name,slot}))}));
     return cb?.({ok:true,data:{schemaVersion:'action-beta-export-1',engineVersion:ACTION.VERSION,
       room:{pack:room.pack,mode:room.mode,managerCount:teams.length},teams,
       competition:{matches:sim.matches,gameweeks:sim.gameweeks,progressTables:sim.progressTables,table:sim.table,
