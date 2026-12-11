@@ -183,7 +183,7 @@ return {selectionDropOff,seasonXgTotals,wholeDrop};
 
 // Production server-only Action adapter. Never load this module in public assets.
 const DB=attributes,F=Fixtures,Fam=Familiarity,S=Shapes,E=Engine;
-const CANDIDATE_VERSION='action-update1-rc1.1';
+const CANDIDATE_VERSION='action-realism-formation-rc2';
 const byId=new Map(DB.map(p=>[String(p.id),p]));
 function lookup(id){const p=byId.get(String(id));if(!p)throw Error('Unknown private Action player ID');return p;}
 // ids must be mapped from trusted server roster, never accept attributes/tactics modifiers from client.
