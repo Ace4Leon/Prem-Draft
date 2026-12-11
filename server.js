@@ -10,6 +10,8 @@ const { ALL_TIME_PREM_V15_POSITIONS, V14_CHAOS_PACKS_BY_ID, V14_MASTER_MAX_ID } 
 const { assessLineup, publicAssessment, simulateCompetition, positionalFit } = require('./data/allTimePremSimulation');
 const MATCH = require('./data/matchBeta');
 const ACTION = require('./data/actionBeta');
+const { Worker } = require('node:worker_threads');
+const { gamesPerTeam } = require('./data/balancedSeason');
 
 const app = express();
 const server = http.createServer(app);
@@ -1105,6 +1107,9 @@ function roomPublic(room,viewerId){
     teamRanking,
     simulation: room.phase==='results' ? publicSimulation(room.simulation,room.simulationEngine,room.simulationRevealCount||0) : null,
     simulationRevealCount: room.phase==='results' ? (room.simulationRevealCount||0) : 0,
+    simulationStarting:!!room.simulationStarting,
+    simulationCompletedFixtures:room.simulationStarting?room.simulationCompletedFixtures||0:0,
+    simulationTotalFixtures:room.simulationStarting?room.simulationTotalFixtures||0:0,
     simulationKind:room.simulationKind||'official',
     exhibitionNumber:room.exhibitionNumber||0,
     sessionStats: sessionPublic(room),
@@ -1167,6 +1172,9 @@ function spectatorPublic(room){
   const out={spectator:true,code:room.code,phase,mode:room.mode,
     modeLabel:MODE_LABELS[room.mode]||room.mode,packLabel:room.pack===ACTION.PACK?'All-Time Premier League — Action Sim (Beta)':PACKS[room.pack]||'Chaos Mode',
     simulationEngine:room.simulationEngine||'classic',
+    simulationStarting:!!room.simulationStarting,
+    simulationCompletedFixtures:room.simulationStarting?room.simulationCompletedFixtures||0:0,
+    simulationTotalFixtures:room.simulationStarting?room.simulationTotalFixtures||0:0,
     participants:managers,watching:room.spectators?.size||0,
     shownCount:room.shownCount||0,poolSize:room.initialPoolSize||0,
     current,paused:!!room.paused};
@@ -1619,6 +1627,41 @@ function privateTacticalPreview(room,viewerId){
 function teamsForSimulation(room){
   return [...room.managers.values()].map(m=>({id:m.id,name:m.name,assessment:room.teamAssessments.get(m.id),
     ...(room.simulationEngine==='match_beta'?{matchProfile:room.matchProfiles.get(m.id)}:{})}));
+}
+// Action Sim runs in a worker: no additional files, dependencies or engines.
+// Deliberately never fall back to Classic/MATCH if the worker fails.
+const ACTION_SIM_WORKER_TIMEOUT_MS=120000;
+function actionSimulationManagers(room){
+  return [...room.managers.values()].map(m=>({id:m.id,name:m.name,formation:m.finalFormation,
+    assessment:room.teamAssessments.get(m.id),entries:freeformLineupEntries(m,ACTION.PACK),tactics:m.tactics}));
+}
+function runActionInWorker(managers,official,onProgress){
+  return new Promise((resolve,reject)=>{
+    let worker;
+    try{worker=new Worker(path.join(__dirname,'data/actionBeta.js'),
+      {workerData:{premDraftTask:'action-season',managers,official}});}
+    catch(err){reject(err);return;}
+    let finished=false;
+    const timer=setTimeout(()=>finish(new Error('Action simulation exceeded its 120-second safety limit. No result was saved.')),ACTION_SIM_WORKER_TIMEOUT_MS);
+    function finish(error,result){
+      if(finished)return;finished=true;clearTimeout(timer);
+      if(error){worker.terminate().catch(()=>{});reject(error);}else resolve(result);
+    }
+    worker.on('message',msg=>{if(msg?.type==='progress'){if(!finished)onProgress?.(msg.completed);return;}if(msg?.ok)finish(null,msg.result);else finish(new Error(msg?.error||'Action engine worker failed'));});
+    worker.on('error',error=>finish(error));
+    worker.on('exit',code=>{if(!finished)finish(new Error('Action engine worker exited unexpectedly: '+code));});
+  });
+}
+async function runSelectedEngineAsync(room,{official=false}={}){
+  if(room.pack===ACTION.PACK){
+    if(room.simulationEngine!=='action_beta')throw Error('ACTION pack cannot use another simulation engine.');
+    const out=await runActionInWorker(actionSimulationManagers(room),official,completed=>{
+      room.simulationCompletedFixtures=completed;emitState(room);
+    });
+    if(official){room.actionFirstTrace=out.firstMatchDiagnostic;room.actionFixtureSeeds=out.fixtureSeeds;}
+    return out.simulation;
+  }
+  return runSelectedEngine(room,{official});
 }
 function runSelectedEngine(room,{official=false}={}){
   if(room.pack===ACTION.PACK){
@@ -2557,10 +2600,11 @@ io.on('connection', socket=>{
 
   socket.on('startSimulation', async (_,cb)=>{
     const room=rooms.get(socket.data.room);
-    if(!room||room.phase!=='reveal'||!socketIsHost(room,socket)||!room.teamAssessments||room.simulationStarting)return;
-    room.simulationStarting=true;
+    if(!room||room.phase!=='reveal'||!socketIsHost(room,socket)||!room.teamAssessments)return;
+    if(room.simulationStarting)return cb?.({ok:false,error:'Simulation already running.'});
+    room.simulationStarting=true;room.simulationCompletedFixtures=0;room.simulationTotalFixtures=room.pack===ACTION.PACK?room.managers.size*gamesPerTeam(room.managers.size)/2:0;emitState(room);
     try{
-      const completed=runSelectedEngine(room,{official:true});
+      const completed=await runSelectedEngineAsync(room,{official:true});
       room.simulation=completed;room.officialSimulation=completed;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;
       if(room.pack!==ACTION.PACK)recordSessionCompetition(room,room.simulation);
       room.phase='results';
@@ -2574,16 +2618,18 @@ io.on('connection', socket=>{
     }catch(e){room.simulationStarting=false;room.actionFirstTrace=null;room.actionFixtureSeeds=null;console.error('Selected simulation failed:',e);cb?.({ok:false,error:'Simulation failed without changing this room: '+e.message});emitState(room);}
   });
 
-  socket.on('resimulateSeason', (_,cb)=>{
+  socket.on('resimulateSeason', async (_,cb)=>{
     const room=rooms.get(socket.data.room);if(!room||room.phase!=='results'||!socketIsHost(room,socket)||!room.teamAssessments||!room.officialSimulation)return;
+    if(room.simulationStarting)return cb?.({ok:false,error:'Simulation already running.'});
     const total=room.simulation?.gameweeks?.length||room.simulation?.matches?.length||0;if((room.simulationRevealCount||0)<total)return cb?.({ok:false,error:'Finish revealing the current simulation first.'});
-    try{room.simulation=runSelectedEngine(room,{official:false});room.simulationKind='exhibition';room.exhibitionNumber=(room.exhibitionNumber||0)+1;room.simulationRevealCount=0;
-      cb?.({ok:true});emitState(room);}
-    catch(e){cb?.({ok:false,error:'Re-simulation failed: '+e.message});}
+    room.simulationStarting=true;room.simulationCompletedFixtures=0;room.simulationTotalFixtures=room.pack===ACTION.PACK?room.managers.size*gamesPerTeam(room.managers.size)/2:0;emitState(room);
+    try{const next=await runSelectedEngineAsync(room,{official:false});room.simulation=next;room.simulationKind='exhibition';room.exhibitionNumber=(room.exhibitionNumber||0)+1;room.simulationRevealCount=0;
+      room.simulationStarting=false;cb?.({ok:true});emitState(room);}
+    catch(e){room.simulationStarting=false;cb?.({ok:false,error:'Re-simulation failed: '+e.message});emitState(room);}
   });
 
   socket.on('viewOfficialSimulation', (_,cb)=>{
-    const room=rooms.get(socket.data.room);if(!room||room.phase!=='results'||!socketIsHost(room,socket)||!room.officialSimulation)return;
+    const room=rooms.get(socket.data.room);if(room?.simulationStarting)return cb?.({ok:false,error:'Simulation already running.'});if(!room||room.phase!=='results'||!socketIsHost(room,socket)||!room.officialSimulation)return;
     room.simulation=room.officialSimulation;room.simulationKind='official';room.simulationRevealCount=room.simulation.gameweeks?.length||room.simulation.matches?.length||0;cb?.({ok:true});emitState(room);
   });
 
@@ -2648,7 +2694,7 @@ io.on('connection', socket=>{
   });
 
   socket.on('playAgain', (_,cb)=>{
-    const room=rooms.get(socket.data.room);if(!room||!['finished','reveal','results'].includes(room.phase)||!socketIsHost(room,socket))return;
+    const room=rooms.get(socket.data.room);if(room?.simulationStarting)return cb?.({ok:false,error:'Simulation already running.'});if(!room||!['finished','reveal','results'].includes(room.phase)||!socketIsHost(room,socket))return;
     clearTimeout(room.offlineFinalPickTimer);room.offlineFinalPickTimer=null;clearInterval(room.timer);room.timer=null;room.phase='lobby';room.pool=[];room.initialPoolSize=0;room.auctionIndex=0;room.shownCount=0;room.current=null;room.paused=false;
     room.teamAssessments=null;room.matchProfiles=null;room.actionFirstTrace=null;room.actionFixtureSeeds=null;room.simulation=null;room.officialSimulation=null;room.simulationKind='official';room.exhibitionNumber=0;room.simulationRevealCount=0;room.draftHistory=[];room.historySaveStatus=null;room.historySaveMessage=null;room.officialCompetitionId=null;room.simulationStarting=false;room.saveToHistory=room.pack!==ACTION.PACK;
     room.recoveryRequests?.clear();room.nominationAvailableIds=new Set();room.nominationOrder=[];room.nominationCursor=-1;room.nominationNominatorId=null;room.nominationTimeLeft=null;room.nominationFinalPickManagerId=null;
