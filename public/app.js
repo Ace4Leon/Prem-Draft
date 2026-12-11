@@ -248,6 +248,21 @@ const FF_LAYOUTS={
   '5-3-2':{slots:['GK','LB','CB','CB','CB','RB','CM','CM','CM','ST','ST'],rows:[[9,10],[6,7,8],[1,2,3,4,5],[0]]},
   '5-4-1':{slots:['GK','LB','CB','CB','CB','RB','LM','CM','CM','RM','ST'],rows:[[10],[6,7,8,9],[1,2,3,4,5],[0]]}
 };
+// Canonical Action RC1.1 layouts: exact unique slots match the private engine geometry.
+// Existing Classic and Project MATCH formation layouts stay completely unchanged.
+const ACTION_FF_LAYOUTS={
+ '4-3-3 Holding':{slots:['GK','LB','LCB','RCB','RB','DM','LCM','RCM','LW','ST','RW'],rows:[[8,9,10],[6,7],[5],[1,2,3,4],[0]]},
+ '4-3-3 Flat':{slots:['GK','LB','LCB','RCB','RB','LCM','CM','RCM','LW','ST','RW'],rows:[[8,9,10],[5,6,7],[1,2,3,4],[0]]},
+ '4-3-3 Attack':{slots:['GK','LB','LCB','RCB','RB','LCM','RCM','AM','LW','ST','RW'],rows:[[8,9,10],[7],[5,6],[1,2,3,4],[0]]},
+ '4-2-3-1':{slots:['GK','LB','LCB','RCB','RB','LDM','RDM','LW','AM','RW','ST'],rows:[[10],[7,8,9],[5,6],[1,2,3,4],[0]]},
+ '4-4-2':{slots:['GK','LB','LCB','RCB','RB','LM','LCM','RCM','RM','LST','RST'],rows:[[9,10],[5,6,7,8],[1,2,3,4],[0]]},
+ '4-4-2 Diamond':{slots:['GK','LB','LCB','RCB','RB','DM','LCM','RCM','AM','LST','RST'],rows:[[9,10],[8],[6,7],[5],[1,2,3,4],[0]]},
+ '3-4-3':{slots:['GK','LCB','CB','RCB','LWB','LCM','RCM','RWB','LW','ST','RW'],rows:[[8,9,10],[4,5,6,7],[1,2,3],[0]]},
+ '3-5-2':{slots:['GK','LCB','CB','RCB','LWB','LCM','RCM','AM','RWB','LST','RST'],rows:[[9,10],[7],[4,5,6,8],[1,2,3],[0]]},
+ '3-4-2-1':{slots:['GK','LCB','CB','RCB','LWB','LCM','RCM','RWB','LAM','RAM','ST'],rows:[[10],[8,9],[4,5,6,7],[1,2,3],[0]]},
+ '5-2-3':{slots:['GK','LB','LCB','CB','RCB','RB','LCM','RCM','LW','ST','RW'],rows:[[8,9,10],[6,7],[1,2,3,4,5],[0]]}
+};
+function lineupLayout(formation){return isActionBeta()?ACTION_FF_LAYOUTS[formation]:FF_LAYOUTS[formation];}
 // Hidden legacy aliases keep old saved drafts viewable without putting old formations back in the selector.
 Object.assign(FF_LAYOUTS,{
   '4-3-3':FF_LAYOUTS['4-3-3 Balanced'],
@@ -893,7 +908,7 @@ function actionRecordsScreen(){
     playoff=(d.playoffs||[]).length?`<div class="card"><h2>Title tiebreak</h2>${d.playoffs.map(m=>matchHtml(m,'Tiebreak')).join('')}</div>`:'';
    const teams=`<div class="card"><h2>Teams and playing styles</h2>${participants.map(p=>`<div class="action-history-team"><b>${esc(p.displayName)}</b> · ${esc(p.formation||'XI')} · ${esc(actionStyleName(p.style))}<div>${['overall','attack','midfield','defence'].map(k=>`${esc(k)} ${p.teamRating?.[k]??'—'}`).join(' · ')}</div></div>`).join('')}</div>`;
    const players=[...(d.playerStats||[])].sort((a,b)=>b.goals-a.goals||b.assists-a.assists).slice(0,30);
-   body=`<div class="card"><h2>🏆 ${esc(champion?.displayName||'Action Sim season')}</h2><p class="muted">${esc(adminDate(open.completedAt))} · ${esc(open.mode)} · ${esc(open.engineVersion||'')}</p><p class="muted small">Separate Action Sim Beta history · ${d.matches?.length||0} league fixtures</p></div><div class="card"><h2>Final standings</h2>${standingsHtml(d.finalTable||[])}</div>${teams}${playoff}<div class="card"><h2>Full match history</h2>${gameweekResultsHtml(d.matches||[])}</div><div class="card"><h2>Player statistics</h2><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Goals</th><th>Assists</th><th>Saves (GK)</th><th>Avg rating</th></tr></thead><tbody>${players.map(p=>`<tr><td>${esc(p.player)}</td><td>${p.goals||0}</td><td>${p.assists||0}</td><td>${p.deployedSlot==='GK'?p.saves||0:'—'}</td><td>${Number(p.avgRating||0).toFixed(2)}</td></tr>`).join('')}</tbody></table></div></div>`;
+   body=`<div class="card"><h2>🏆 ${esc(champion?.displayName||'Action Sim season')}</h2><p class="muted">${esc(adminDate(open.completedAt))} · ${esc(open.mode)} · ${esc(open.engineVersion||'')}</p><p class="muted small">Separate Action Sim Beta history · ${d.matches?.length||0} league fixtures</p></div><div class="card"><h2>Final standings</h2>${standingsHtml(d.finalTable||[],{action:true})}</div>${teams}${playoff}<div class="card"><h2>Full match history</h2>${gameweekResultsHtml(d.matches||[])}</div><div class="card"><h2>Player statistics</h2><div class="table-wrap"><table class="player-stats-table"><thead><tr><th>Player</th><th>Goals</th><th>Assists</th><th>Saves (GK)</th><th>Avg rating</th></tr></thead><tbody>${players.map(p=>`<tr><td>${esc(p.player)}</td><td>${p.goals||0}</td><td>${p.assists||0}</td><td>${p.deployedSlot==='GK'?p.saves||0:'—'}</td><td>${Number(p.avgRating||0).toFixed(2)}</td></tr>`).join('')}</tbody></table></div></div>`;
   }
   body=`<button class="secondary" id="backActionHistory">← Back to Action Records</button>${body}`;
  }else if(!actionRecordsData)body='<div class="card">Loading Action Beta Records…</div>';
@@ -1245,12 +1260,12 @@ function playerForLineup(m,slotIndex){
   return m.squad.find(p=>p.id===id)||null;
 }
 function pitchHtml(m,editable=false){
-  const layout=FF_LAYOUTS[m.finalFormation];
+  const layout=lineupLayout(m.finalFormation);
   if(!layout) return '<div class="muted">Choose a formation to start arranging your XI.</div>';
   return `<div class="pitch">${layout.rows.map(row=>`<div class="pitch-row cols-${row.length}">${row.map(idx=>{
     const p=playerForLineup(m,idx);
     const cls=editable&&selectedLineupSlot===idx?'pitch-slot selected':'pitch-slot';
-    return `<button type="button" class="${cls}" ${editable?`data-slot="${idx}"`: 'disabled'}><span class="slot-label">${layout.slots[idx]}</span><span class="slot-name">${p?esc(p.name):'Empty'}</span></button>`;
+    return `<button type="button" class="${cls}" ${editable?`data-slot="${idx}"`: 'disabled'}><span class="slot-label">${layout.slots[idx]}</span><span class="slot-name">${p?esc(p.name):'Empty'}</span>${editable&&isActionBeta()&&p?(()=>{const d=(state.actionSelectionDropoffs||[]).find(x=>x.slotIndex===idx&&x.playerId===p.id)?.dropOff;return d>=1?`<span class="action-position-drop" aria-label="Positional drop-off: ${d} points">-${d}</span>`:'';})():''}</button>`;
   }).join('')}</div>`).join('')}</div>`;
 }
 
@@ -1320,7 +1335,7 @@ function teamBuild(){
     <div class="card"><div class="builder-hint">${m.finalFormation?'The game has suggested the best positional fit for this formation. Tap a position, then a player, to change it. Players swap automatically.':'Choose a formation first.'}</div>${pitchHtml(m,true)}</div>
     <div class="card"><h2>Your players</h2><div class="player-picker">${m.squad.map(p=>{
       const idx=m.lineup?.indexOf(p.id);
-      const slotLabel=m.finalFormation&&idx>=0?FF_LAYOUTS[m.finalFormation]?.slots[idx]:'';
+      const slotLabel=m.finalFormation&&idx>=0?lineupLayout(m.finalFormation)?.slots[idx]:'';
       return `<button type="button" class="picker-player" data-player="${p.id}" ${selectedLineupSlot===null?'disabled':''}><span><b>${esc(p.name)}</b><small>${esc(p.positions.join(' / '))}</small>${actionPlayerProfile(p)}</span><span class="picker-position">${slotLabel||'—'}</span></button>`;
     }).join('')}</div></div>
     ${tacticsCardHtml(m)}
@@ -1361,7 +1376,7 @@ function reviewTeamStats(m,playerStats){
   });
 }
 function reviewSlotPlayers(m){
-  const formation=reviewFormation(m),layout=FF_LAYOUTS[formation];if(!layout)return [];
+  const formation=reviewFormation(m),layout=lineupLayout(formation);if(!layout)return [];
   if(Array.isArray(m.lineup)&&m.lineup.length===11)return layout.slots.map((slot,i)=>({slot,player:(m.squad||[]).find(p=>p.id===m.lineup[i])||null}));
   const remaining=[...(m.squad||[])];
   return layout.slots.map(slot=>{
@@ -1372,7 +1387,7 @@ function reviewSlotPlayers(m){
 }
 function playerPotmCount(playerId,matches){return (matches||[]).filter(m=>m.playerOfMatch?.playerId===playerId).length}
 function performancePitchHtml(m,playerStats){
-  const formation=reviewFormation(m),layout=FF_LAYOUTS[formation];if(!layout)return '<div class="muted">No pitch layout is available for this formation.</div>';
+  const formation=reviewFormation(m),layout=lineupLayout(formation);if(!layout)return '<div class="muted">No pitch layout is available for this formation.</div>';
   const byId=new Map(reviewTeamStats(m,playerStats).map(x=>[x.playerId,x]));
   const slotPlayers=reviewSlotPlayers(m);
   return `<div class="pitch performance-pitch">${layout.rows.map(row=>`<div class="pitch-row cols-${row.length}">${row.map(idx=>{
@@ -1507,8 +1522,8 @@ function matchHtml(m,label='League match'){
   const homeColour=managerColourById(m.homeId),awayColour=managerColourById(m.awayId);
   return `<div class="match-card">${label?`<div class="match-label">${esc(label)}${et}</div>`:''}<div class="scoreline"><div>${homeColour?`<span class="manager-dot" style="--manager-color:${esc(homeColour)}"></span>`:''}<b>${esc(m.homeName)}</b><span>HOME</span></div><strong>${m.homeGoals}–${m.awayGoals}${pen}</strong><div class="right-team">${awayColour?`<span class="manager-dot" style="--manager-color:${esc(awayColour)}"></span>`:''}<b>${esc(m.awayName)}</b><span>AWAY</span></div></div><div class="scorers"><div><b>${esc(m.homeName)}:</b> ${scorerList(m.homeScorers)}</div><div><b>${esc(m.awayName)}:</b> ${scorerList(m.awayScorers)}</div></div>${Number.isFinite(m.homeXg)&&Number.isFinite(m.awayXg)?`<div class="action-match-stats"><span>Shots ${m.homeShots}–${m.awayShots}</span><span>xG ${Number(m.homeXg).toFixed(2)}–${Number(m.awayXg).toFixed(2)}</span><span>Possession ${m.homePossession}%–${m.awayPossession}%</span></div>`:shotLine}${pom}${actionMatchDetailsHtml(m)}</div>`;
 }
-function standingsHtml(rows){
-  return `<div class="table-wrap"><table class="standings"><thead><tr><th>#</th><th>Manager</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th><th>Pts</th></tr></thead><tbody>${(rows||[]).map((r,i)=>{const c=managerColourById(r.id);return `<tr><td>${i+1}</td><td><b>${c?`<span class="manager-dot" style="--manager-color:${esc(c)}"></span>`:''}${esc(r.name)}</b></td><td>${r.p}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf}</td><td>${r.ga}</td><td>${r.gd>0?'+':''}${r.gd}</td><td><b>${r.pts}</b></td></tr>`}).join('')}</tbody></table></div>`;
+function standingsHtml(rows,{action=false}={}){
+  return `<div class="table-wrap"><table class="standings"><thead><tr><th>#</th><th>Manager</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th><th>GD</th>${action?'<th>xG</th><th>xGA</th>':''}<th>Pts</th></tr></thead><tbody>${(rows||[]).map((r,i)=>{const c=managerColourById(r.id);return `<tr><td>${i+1}</td><td><b>${c?`<span class="manager-dot" style="--manager-color:${esc(c)}"></span>`:''}${esc(r.name)}</b></td><td>${r.p}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf}</td><td>${r.ga}</td><td>${r.gd>0?'+':''}${r.gd}</td>${action?`<td>${r.xg==null?'—':Number(r.xg).toFixed(1)}</td><td>${r.xga==null?'—':Number(r.xga).toFixed(1)}</td>`:''}<td><b>${r.pts}</b></td></tr>`}).join('')}</tbody></table></div>`;
 }
 function resultNav(){
   const tabs=isActionBeta()?[['season','Season'],['players','Player stats']]:[['season','Season'],['players','Player stats'],['tots','Team of Season'],['session','Session']];
@@ -1569,7 +1584,7 @@ function fullResults(){
   if(postSimView==='teams'){
     body=teamReviewHtml(state.managers,sim.playerStats||[],reviewManagerId,false,sim.matches||[])+draftHistoryPanel;
   }else{
-    if(resultsTab==='season') body=`<div class="card"><h2>Final table</h2>${standingsHtml(sim.table)}</div>${playoffs}<div class="card"><h2>Gameweek results</h2><div class="matches">${gameweekResultsHtml(sim.matches||[],sim.gameweeks||null)}</div></div><div class="card"><h2>Team ratings</h2><p class="muted small">${isActionBeta()?'Attribute-derived team ratings describe the XI, but do not directly control Action match outcomes.':'The team ratings that drove the simulation. Individual hidden player ratings remain secret.'}</p>${(state.teamRanking?.length?[...state.managers].sort((a,b)=>state.teamRanking.findIndex(x=>x.id===a.id)-state.teamRanking.findIndex(x=>x.id===b.id)):state.managers).map(m=>`<div class="rating-summary"><div><b>${esc(m.name)}</b><span>${isFreeformLike()?esc(m.finalFormation||'XI'):esc(m.formation||'XI')}</span></div><strong>${state.teamRatings?.[m.id]?.overall??'—'}${state.teamRanking?.find(x=>x.id===m.id)?.topRated?' ★':''}</strong></div>`).join('')}</div>${draftHistoryPanel}`;
+    if(resultsTab==='season') body=`<div class="card"><h2>Final table</h2>${standingsHtml(sim.table,{action:isActionBeta()})}</div>${playoffs}<div class="card"><h2>Gameweek results</h2><div class="matches">${gameweekResultsHtml(sim.matches||[],sim.gameweeks||null)}</div></div><div class="card"><h2>Team ratings</h2><p class="muted small">${isActionBeta()?'Attribute-derived team ratings describe the XI, but do not directly control Action match outcomes.':'The team ratings that drove the simulation. Individual hidden player ratings remain secret.'}</p>${(state.teamRanking?.length?[...state.managers].sort((a,b)=>state.teamRanking.findIndex(x=>x.id===a.id)-state.teamRanking.findIndex(x=>x.id===b.id)):state.managers).map(m=>`<div class="rating-summary"><div><b>${esc(m.name)}</b><span>${isFreeformLike()?esc(m.finalFormation||'XI'):esc(m.formation||'XI')}</span></div><strong>${state.teamRatings?.[m.id]?.overall??'—'}${state.teamRanking?.find(x=>x.id===m.id)?.topRated?' ★':''}</strong></div>`).join('')}</div>${draftHistoryPanel}`;
     else if(resultsTab==='players') body=`<div class="card"><h2>League player stats</h2><p class="muted">Top 10 performers across every manager's XI.</p>${leaderboardHtml(statsMetric)}</div>`;
     else if(resultsTab==='tots') body=`<div class="card"><div class="budget"><div><h2>Team of the Season</h2><p class="muted no-margin">Best-performing valid XI by average match rating, using the positions players were actually deployed in with sensible neighbouring roles.</p></div><b>${esc(sim.teamOfSeason?.formation||'XI')}</b></div><div class="spacer14"></div>${totsPitchHtml(sim.teamOfSeason)}</div>`;
     else body=sessionHtml();
