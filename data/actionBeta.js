@@ -2,12 +2,13 @@
 /** Private Action Sim v1.3.1 adapter. Never serve this module or the attributes over HTTP. */
 const crypto=require('crypto');
 const {simulate,ENGINE_VERSION,normalizeStyle,rng32}=require('./actionEngine');
+const PRIVATE=require('./actionTeamAssessment');
+const ACTION_SHAPES=PRIVATE.formations;
 const attributes=require('./actionAttributes.json');
-const {rateTeam}=require('./actionTeamAssessment');
 const {PLAYER_DB}=require('./players');
 const {simulateCompetition}=require('./allTimePremSimulation');
 const PACK='all_time_prem_action_beta';
-const VERSION=ENGINE_VERSION;
+const VERSION=PRIVATE.CANDIDATE_VERSION;
 const indexes=new Map(attributes.map(p=>[p.id,p]));
 const original=PLAYER_DB.filter(p=>p.id<=294&&p.packs.includes('all_time_prem'));
 if(indexes.size!==294||original.length!==294||attributes.filter(p=>p.position==='GK').length!==30)
@@ -30,35 +31,30 @@ const aggregateFields=['passes','completed','received','assists','goals','shots'
 const teamFields=['shots','onTarget','xg','passes','completed','assists','takeons','takeonWins','tackles',
  'interceptions','blocks','clearances','recoveries','saves','fouls','corners','freeKicks','throwIns','offsides',
  'penalties','penaltyGoals','yellows','reds'];
-function actionPackPlayers(){return original.map(p=>({...p,playerProfile:indexes.get(p.id).player_profile}));}
-function loadDeployed(entries){
- if(!Array.isArray(entries)||entries.length!==11||new Set(entries.map(e=>e.player?.id)).size!==11||entries.filter(e=>e.slot==='GK').length!==1)
-  throw Error('Action requires exactly 11 distinct selected players including one goalkeeper slot');
- return entries.map(({player,slot})=>{
-  const a=indexes.get(player.id);if(!a||a.name!==player.name)throw Error('Player is not in the private Action pack');
-  const originalGK=a.position==='GK', assignedGK=slot==='GK',emergency=originalGK!==assignedGK;
-  const fields=assignedGK?GK_FIELD:FIELD;
-  const deployed={id:a.id,name:a.name,slot,profile:a.player_profile,originalPosition:a.position,
-   ...(emergency?{internalSlotAssessment:70}:{})};
-  for(const k of fields)deployed[k]=emergency?25:a[k];
-  return deployed;
- });
+function actionPackPlayers(){return original.map(p=>{const candidate=indexes.get(p.id);return {...p,positions:String(candidate.eligible||candidate.position).split(/,\s*/),playerProfile:candidate.player_profile};});}
+// All Action lineup assignments are validated against the ten canonical, unique slots.
+// Never use client-provided numerical data or a legacy 29-formation mapping here.
+function privateXI(name,formation,entries,tactics={}){
+ if(!Object.hasOwn(ACTION_SHAPES,formation))throw Error('Unsupported Action formation');
+ if(!Array.isArray(entries)||entries.length!==11)throw Error('Complete Action XI required');
+ return PRIVATE.prepareXI({name,formation,playingStyle:normalizeStyle(tactics),lineup:entries.map(({player,slot})=>{
+  const record=indexes.get(Number(player?.id));
+  if(!record||record.name!==player.name)throw Error('Player not in private Action roster');
+  return {playerId:record.id,slot};
+ })});
 }
-function assess(entries){return rateTeam({players:loadDeployed(entries)});}
+function assess(entries,formation){
+ const xi=privateXI('Team',formation,entries);
+ return PRIVATE.teamRatings({name:'Team',formation,lineup:entries.map(x=>({playerId:x.player.id,slot:x.slot}))});
+}
 function publicAssessment(a){return Object.fromEntries(['overall','attack','midfield','defence'].map(k=>[k,Math.round(a[k])]));}
-function engineTeam(name,entries,tactics={}){
- const style=normalizeStyle(tactics||{});
- return {name,tactics:{style},players:loadDeployed(entries).map(p=>{
-   const {originalPosition,internalSlotAssessment,...safe}=p;
-   return safe;
- })};
-}
+function engineTeam(name,entries,tactics={},formation){return privateXI(name,formation,entries,tactics);}
+function selectionDropOff(playerId,slot){return PRIVATE.selectionDropOff(playerId,slot);}
 function randomSeed(){return crypto.randomBytes(4).readUInt32LE(0)||1;}
 function visibleGoal(ev){return {playerId:ev.scorerId,player:ev.scorer,minute:ev.minute,assist:ev.assist||null,
  assistId:ev.assistId??null,kind:ev.kind,xg:ev.xg};}
 function match(h,a,{seed=randomSeed(),fullTrace=false,knockout=false,neutral=false}={}){
- const r=simulate([h.actionTeam,a.actionTeam],{seed,trace:fullTrace,snapshots:false,cfg:{homeDelta:neutral?0:HOME_DELTA,
-  ...(fullTrace?{traceMax:50000}:{})}});
+ const r=simulate([h.actionTeam,a.actionTeam],{seed,trace:fullTrace,snapshots:false,cfg:{homeDelta:neutral?0:HOME_DELTA}});
  if(r.hitSafetyCap||r.error)throw Error('Action simulator failure: '+(r.error||'safety cap'));
  if(fullTrace&&(!r.trace?.length||r.traceTruncated))throw Error('First-match trace is incomplete');
  const [hs,as]=r.stats,sec=hs.possessionSeconds+as.possessionSeconds;
@@ -82,7 +78,7 @@ function match(h,a,{seed=randomSeed(),fullTrace=false,knockout=false,neutral=fal
  const output={homeId:h.id,awayId:a.id,homeName:h.name,awayName:a.name,
   homeGoals:r.score[0],awayGoals:r.score[1],homeScorers:goalsHome,awayScorers:goalsAway,
   homeShots:hs.shots,awayShots:as.shots,homeShotsOnTarget:hs.onTarget,awayShotsOnTarget:as.onTarget,
-  homeXg:+hs.xg.toFixed(2),awayXg:+as.xg.toFixed(2),homePossession:hp,awayPossession:ap,
+  homeXg:hs.xg,awayXg:as.xg,homePossession:hp,awayPossession:ap,
   homeSaves:hs.saves,awaySaves:as.saves,playerOfMatch:potm,
   matchDetails:{goals:events,teams,players:playerRows,homeId:h.id,awayId:a.id},actionPlayers:playerRows};
  if(knockout){output.winnerId=r.score[0]===r.score[1]?null:r.score[0]>r.score[1]?h.id:a.id;
@@ -105,13 +101,16 @@ function match(h,a,{seed=randomSeed(),fullTrace=false,knockout=false,neutral=fal
 }
 function runCompetition(managers,{official=true}={}){
  const teams=managers.map(m=>({id:m.id,name:m.name,assessment:m.assessment,
-  actionTeam:engineTeam(m.name,m.entries,m.tactics)}));
+  actionTeam:engineTeam(m.name,m.entries,m.tactics,m.formation)}));
  let first=null,ordinal=0;const fixtureSeeds=[];
  const schedule=simulateCompetition(teams,{skipPlayerStats:true,matchFn:(h,a,opts={})=>{
   const traceThis=official&&ordinal===0&&!opts.knockout;
   const out=match(h,a,{fullTrace:traceThis,knockout:!!opts.knockout,neutral:!!opts.neutral});
   fixtureSeeds.push({matchOrdinal:ordinal+1,homeId:h.id,awayId:a.id,seed:out.privateSeed,isPlayoff:!!opts.knockout});
-  if(traceThis)first={...out.trace,fixtureId:'fixture-1',gameweekNumber:1,homeManagerId:h.id,awayManagerId:a.id};
+  if(traceThis)first={...out.trace,fixtureId:'fixture-1',gameweekNumber:1,homeManagerId:h.id,awayManagerId:a.id,
+   schemaVersion:'action-rc1.1-first-fixture-1',candidateVersion:VERSION,databaseVersion:'action-v5-294',
+   homeDelta:HOME_DELTA,teams:[h,a].map(t=>({managerId:t.id,name:t.name,formation:t.actionTeam.formation,
+     playingStyle:normalizeStyle(t.actionTeam.tactics),lineup:t.actionTeam.players.map(p=>({playerId:p.id,slot:p.slot}))}))};
   ordinal++;return out.result;
  }});
  const stats=new Map();
@@ -130,6 +129,15 @@ function runCompetition(managers,{official=true}={}){
  const playerStats=[...stats.values()].map(({matchRatingSum,...s})=>({...s,
   passAccuracy:s.passes?+(s.completed/s.passes*100).toFixed(1):null,
   avgRating:s.apps?+(matchRatingSum/s.apps).toFixed(2):0}));
+ // Validated once per finalized fixture, before removing private per-match aggregation fields.
+ // Preserve full-precision xG; do not count exhibition playoff fixtures.
+ const xg=PRIVATE.seasonXgTotals(teams.map(t=>t.id),schedule.matches.map(f=>({
+  fixtureId:f.matchNumber,homeManagerId:f.homeId,awayManagerId:f.awayId,
+  homeXg:Number.isFinite(f.homeXg)?f.homeXg:null,
+  awayXg:Number.isFinite(f.awayXg)?f.awayXg:null
+ })));
+ const byManager=new Map(xg.map(r=>[r.managerId,r]));
+ for(const row of schedule.table){const totals=byManager.get(String(row.id));row.xg=totals.xg;row.xga=totals.xga;}
  for(const m of schedule.matches)delete m.actionPlayers;
  for(const g of schedule.gameweeks)for(const m of g.matches)delete m.actionPlayers;
  for(const m of schedule.playoffs)delete m.actionPlayers;
@@ -142,5 +150,5 @@ function runCompetition(managers,{official=true}={}){
  schedule.teamOfSeason=null;schedule.actionVersion=VERSION;schedule.homeDelta=HOME_DELTA;
  return {simulation:schedule,firstMatchDiagnostic:first,fixtureSeeds};
 }
-module.exports={PACK,VERSION,HOME_DELTA,actionPackPlayers,loadDeployed,assess,publicAssessment,
- engineTeam,match,runCompetition,normalizeStyle};
+module.exports={PACK,VERSION,HOME_DELTA,FORMATIONS:ACTION_SHAPES,actionPackPlayers,assess,publicAssessment,
+ engineTeam,selectionDropOff,match,runCompetition,normalizeStyle};
