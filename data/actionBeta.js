@@ -99,7 +99,7 @@ function match(h,a,{seed=randomSeed(),fullTrace=false,knockout=false,neutral=fal
   seed,engineVersion:VERSION,isFullTrace:true,truncated:false,actionRecords:r.trace,
   actionCount:r.actionCount,traceCount:r.trace.length}:null};
 }
-function runCompetition(managers,{official=true}={}){
+function runCompetition(managers,{official=true,onProgress=null}={}){
  const teams=managers.map(m=>({id:m.id,name:m.name,assessment:m.assessment,
   actionTeam:engineTeam(m.name,m.entries,m.tactics,m.formation)}));
  let first=null,ordinal=0;const fixtureSeeds=[];
@@ -111,7 +111,9 @@ function runCompetition(managers,{official=true}={}){
    schemaVersion:'action-rc1.1-first-fixture-1',candidateVersion:VERSION,databaseVersion:'action-v5-294',
    homeDelta:HOME_DELTA,teams:[h,a].map(t=>({managerId:t.id,name:t.name,formation:t.actionTeam.formation,
      playingStyle:normalizeStyle(t.actionTeam.tactics),lineup:t.actionTeam.players.map(p=>({playerId:p.id,slot:p.slot}))}))};
-  ordinal++;return out.result;
+  ordinal++;
+  if(typeof onProgress==='function'&&(ordinal===1||ordinal%4===0))onProgress(ordinal);
+  return out.result;
  }});
  const stats=new Map();
  for(const team of teams)for(const p of team.actionTeam.players)stats.set(`${team.id}:${p.id}`,{
@@ -152,3 +154,17 @@ function runCompetition(managers,{official=true}={}){
 }
 module.exports={PACK,VERSION,HOME_DELTA,FORMATIONS:ACTION_SHAPES,actionPackPlayers,assess,publicAssessment,
  engineTeam,selectionDropOff,match,runCompetition,normalizeStyle};
+
+// Run a complete Action season in a separate Node worker when requested by
+// the server. This keeps Socket.IO responsive during CPU-heavy simulation.
+// The private engine, rules, player attributes and first-match audit stay
+// server-side; no new public endpoints or files are introduced.
+const {isMainThread,parentPort,workerData}=require('node:worker_threads');
+if(!isMainThread&&workerData?.premDraftTask==='action-season'){
+  try{
+    const result=runCompetition(workerData.managers,{official:!!workerData.official,onProgress:completed=>parentPort.postMessage({type:'progress',completed})});
+    parentPort.postMessage({ok:true,result});
+  }catch(error){
+    parentPort.postMessage({ok:false,error:String(error?.message||error)});
+  }
+}
